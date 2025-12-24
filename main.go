@@ -39,7 +39,7 @@ type SubmissionResponse struct {
 // --- Constants ---
 
 const (
-	SandboxImage = "golang:1.21-alpine" // Minimal image for Go execution
+	SandboxImage = "golang:1.24-alpine" // Minimal image for Go execution
 	WorkingDir   = "/app"
 )
 
@@ -153,28 +153,28 @@ func executeSubmission(cli *client.Client, req SubmissionRequest) SubmissionResp
 
 	// 7. Execution with TLE Safety Net
 	startTime := time.Now()
-	if err := cli.ContainerStart(ctx, resp.ID, types.ContainerStartOptions{}); err != nil {
+	if _,err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		return SubmissionResponse{Status: "SystemError", Stderr: "Failed to start container"}
 	}
 
 	// Wait for container to exit or timeout
-	statusCh, errCh := cli.ContainerWait(ctx, resp.ID, container.WaitConditionNotRunning)
+	statusCh := cli.ContainerWait(ctx, resp.ID, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
 
 	var status container.WaitResponse
 	select {
-	case err := <-errCh:
+	case err := <-statusCh.Error:
 		return SubmissionResponse{Status: "SystemError", Stderr: err.Error()}
-	case status = <-statusCh:
+	case status = <-statusCh.Result:
 		// Container exited
 	case <-time.After(time.Duration(req.TimeLimit) * time.Second):
-		cli.ContainerKill(ctx, resp.ID, "SIGKILL")
+		cli.ContainerKill(ctx, resp.ID, client.ContainerKillOptions{})
 		return SubmissionResponse{Status: "TLE", ExecutionTime: float64(req.TimeLimit)}
 	}
 
 	duration := time.Since(startTime).Seconds()
 
 	// 8. Capture Results
-	out, _ := cli.ContainerLogs(ctx, resp.ID, types.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
+	out, _ := cli.ContainerLogs(ctx, resp.ID, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
 	defer out.Close()
 
 	var stdoutBuf, stderrBuf bytes.Buffer
