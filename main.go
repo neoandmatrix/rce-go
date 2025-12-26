@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/moby/moby/client"
+
 	// "github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 )
@@ -121,18 +122,23 @@ func executeSubmission(cli *client.Client, req SubmissionRequest) SubmissionResp
 
 		// Resource Limits
 		Resources: container.Resources{
-			Memory:     req.MemoryLimit * 1024 * 1024, // MLE Protection
-			MemorySwap: req.MemoryLimit * 1024 * 1024, // Disable Swap
-			NanoCPUs:   1e9,                           // 1.0 CPU Core
+			Memory:       req.MemoryLimit * 1024 * 1024, // MLE Protection
+			MemorySwap:   req.MemoryLimit * 1024 * 1024, // Disable Swap
+			NanoCPUs:     1e9,                           // 1.0 CPU Core
+			// PidsLimit:    ,                    // Limit fork bombs
 		},
 
-		// Security hardening
+		// Enhanced security
 		CapDrop:        []string{"ALL"}, // Drop all Linux capabilities
 		ReadonlyRootfs: true,            // Sandbox cannot write to its own system files
+		SecurityOpt:    []string{"no-new-privileges:true"}, // Prevent privilege escalation
+		Privileged:     false,
+		AutoRemove:     true,                    // Auto cleanup
+
 		Tmpfs: map[string]string{
-			"/tmp":         "rw,size=128m,exec",       // Allow exec for compiled binary
-			"/root/.cache": "rw,size=128m,noexec",     // Go build cache
-			"/go/pkg":      "rw,size=128m,noexec",     // Go package cache
+			"/tmp":         "rw,size=128m,exec,nodev,nosuid",
+			"/root/.cache": "rw,size=128m,noexec,nodev,nosuid",
+			"/go/pkg":      "rw,size=128m,noexec,nodev,nosuid",
 		},
 	}
 
