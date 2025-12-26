@@ -98,9 +98,8 @@ func executeSubmission(cli *client.Client, req SubmissionRequest) SubmissionResp
 	}
 
 	// 3. Define Container Configuration
-	// We use a single command that compiles and runs the code
-	// In a production system, you'd separate Compilation and Execution phases
-	runCmd := []string{"sh", "-c", "go build -o solution main.go && ./solution"}
+	// Compile to /tmp (writable tmpfs) and execute from there
+	runCmd := []string{"sh", "-c", "go build -o /tmp/solution main.go && /tmp/solution"}
 
 	containerConfig := &container.Config{
 		Image:           SandboxImage,
@@ -118,7 +117,7 @@ func executeSubmission(cli *client.Client, req SubmissionRequest) SubmissionResp
 		Runtime: "runsc",
 
 		// Mount the temporary host path into the container
-		Binds: []string{fmt.Sprintf("%s:%s", hostPath, WorkingDir)},
+		Binds: []string{fmt.Sprintf("%s:%s:rw", hostPath, WorkingDir)},
 
 		// Resource Limits
 		Resources: container.Resources{
@@ -130,15 +129,19 @@ func executeSubmission(cli *client.Client, req SubmissionRequest) SubmissionResp
 		// Security hardening
 		CapDrop:        []string{"ALL"}, // Drop all Linux capabilities
 		ReadonlyRootfs: true,            // Sandbox cannot write to its own system files
-		Tmpfs:          map[string]string{"/tmp": "rw,size=64m"},
+		Tmpfs: map[string]string{
+			"/tmp":         "rw,size=128m,exec",       // Allow exec for compiled binary
+			"/root/.cache": "rw,size=128m,noexec",     // Go build cache
+			"/go/pkg":      "rw,size=128m,noexec",     // Go package cache
+		},
 	}
 
 	// 5. Create and Start Container
-	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: containerConfig,HostConfig: hostConfig})
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: containerConfig, HostConfig: hostConfig})
 	if err != nil {
 		return SubmissionResponse{Status: "SystemError", Stderr: fmt.Sprintf("Container creation failed: %v", err)}
 	}
-	defer cli.ContainerRemove(ctx, resp.ID,client.ContainerRemoveOptions{RemoveLinks: true})
+	defer cli.ContainerRemove(ctx, resp.ID, client.ContainerRemoveOptions{RemoveLinks: true})
 
 	// 6. Attach and pipe Stdin
 	hijacked, err := cli.ContainerAttach(ctx, resp.ID, client.ContainerAttachOptions{
@@ -153,7 +156,7 @@ func executeSubmission(cli *client.Client, req SubmissionRequest) SubmissionResp
 
 	// 7. Execution with TLE Safety Net
 	startTime := time.Now()
-	if _,err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		return SubmissionResponse{Status: "SystemError", Stderr: "Failed to start container"}
 	}
 
