@@ -14,7 +14,6 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
-	"rce/config"
 	"rce/types"
 )
 
@@ -30,30 +29,25 @@ func (e *Executor) Execute(req types.SubmissionRequest) types.SubmissionResponse
 	ctx := context.Background()
 	submissionID := uuid.New().String()
 
-	// Decode inputs
 	source, _ := base64.StdEncoding.DecodeString(req.SourceCode)
 	stdin, _ := base64.StdEncoding.DecodeString(req.Stdin)
 
-	// Setup workspace
 	hostPath, cleanup, err := e.setupWorkspace(submissionID, source)
 	if err != nil {
 		return types.SubmissionResponse{Status: "SystemError", Stderr: err.Error()}
 	}
 	defer cleanup()
 
-	// Create container
 	containerID, err := e.createContainer(ctx, req, hostPath)
 	if err != nil {
 		return types.SubmissionResponse{Status: "SystemError", Stderr: err.Error()}
 	}
 	defer e.client.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{RemoveLinks: true})
 
-	// Attach stdin
 	if err := e.attachStdin(ctx, containerID, stdin); err != nil {
 		return types.SubmissionResponse{Status: "SystemError", Stderr: err.Error()}
 	}
 
-	// Execute with timeout
 	return e.executeWithTimeout(ctx, containerID, req.TimeLimit)
 }
 
@@ -74,41 +68,11 @@ func (e *Executor) setupWorkspace(submissionID string, source []byte) (string, f
 }
 
 func (e *Executor) createContainer(ctx context.Context, req types.SubmissionRequest, hostPath string) (string, error) {
-	runCmd := []string{"sh", "-c", "go build -o /tmp/solution main.go && /tmp/solution"}
-
-	containerConfig := &container.Config{
-		Image:           config.SandboxImage,
-		Cmd:             runCmd,
-		WorkingDir:      config.WorkingDir,
-		NetworkDisabled: true,
-		Tty:             false,
-		OpenStdin:       true,
-		StdinOnce:       true,
-	}
-
-	hostConfig := &container.HostConfig{
-		Runtime: "runsc",
-		Binds:   []string{fmt.Sprintf("%s:%s:rw", hostPath, config.WorkingDir)},
-		Resources: container.Resources{
-			Memory:     req.MemoryLimit * 1024 * 1024,
-			MemorySwap: req.MemoryLimit * 1024 * 1024,
-			NanoCPUs:   1e9,
-		},
-		CapDrop:        []string{"ALL"},
-		ReadonlyRootfs: true,
-		SecurityOpt:    []string{"no-new-privileges:true"},
-		Privileged:     false,
-		AutoRemove:     true,
-		Tmpfs: map[string]string{
-			"/tmp":         "rw,size=128m,exec,nodev,nosuid",
-			"/root/.cache": "rw,size=128m,noexec,nodev,nosuid",
-			"/go/pkg":      "rw,size=128m,noexec,nodev,nosuid",
-		},
-	}
+	configBuilder := NewContainerConfigBuilder(req, hostPath)
 
 	resp, err := e.client.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config:     containerConfig,
-		HostConfig: hostConfig,
+		Config:     configBuilder.BuildConfig(),
+		HostConfig: configBuilder.BuildHostConfig(),
 	})
 	if err != nil {
 		return "", fmt.Errorf("container creation failed: %w", err)
@@ -152,7 +116,7 @@ func (e *Executor) executeWithTimeout(ctx context.Context, containerID string, t
 	case err := <-statusCh.Error:
 		return types.SubmissionResponse{Status: "SystemError", Stderr: err.Error()}
 	case status = <-statusCh.Result:
-		// Container exited normally
+
 	case <-time.After(time.Duration(timeLimit) * time.Second):
 		e.client.ContainerKill(ctx, containerID, client.ContainerKillOptions{})
 		return types.SubmissionResponse{Status: "TLE", ExecutionTime: float64(timeLimit)}

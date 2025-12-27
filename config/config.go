@@ -1,7 +1,7 @@
 package config
 
 const (
-	SandboxImage = "golang:1.24-alpine" // Minimal image for Go execution
+	SandboxImage = "golang:1.24-alpine"
 	WorkingDir   = "/app"
 	ServerPort   = ":8080"
 )

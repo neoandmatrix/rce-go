@@ -1,0 +1,88 @@
+package docker
+
+import (
+	"fmt"
+
+	"github.com/moby/moby/api/types/container"
+
+	"rce/config"
+	"rce/types"
+)
+
+type ContainerConfigBuilder struct {
+	req      types.SubmissionRequest
+	hostPath string
+}
+
+func NewContainerConfigBuilder(req types.SubmissionRequest, hostPath string) *ContainerConfigBuilder {
+	return &ContainerConfigBuilder{
+		req:      req,
+		hostPath: hostPath,
+	}
+}
+
+func (b *ContainerConfigBuilder) BuildConfig() *container.Config {
+	runCmd := []string{"sh", "-c", "go build -o /tmp/solution main.go && /tmp/solution"}
+
+	return &container.Config{
+		Image:           config.SandboxImage,
+		Cmd:             runCmd,
+		WorkingDir:      config.WorkingDir,
+		NetworkDisabled: true,
+		Tty:             false,
+		OpenStdin:       true,
+		StdinOnce:       true,
+	}
+}
+
+func (b *ContainerConfigBuilder) BuildHostConfig() *container.HostConfig {
+	return &container.HostConfig{
+		Runtime:        b.getRuntime(),
+		Binds:          b.getBinds(),
+		Resources:      b.getResourceLimits(),
+		CapDrop:        b.getCapabilities(),
+		ReadonlyRootfs: true,
+		SecurityOpt:    b.getSecurityOptions(),
+		Privileged:     false,
+		AutoRemove:     true,
+		Tmpfs:          b.getTmpfsConfig(),
+	}
+}
+
+func (b *ContainerConfigBuilder) getRuntime() string {
+	return "runsc" 
+}
+
+func (b *ContainerConfigBuilder) getBinds() []string {
+	return []string{
+		fmt.Sprintf("%s:%s:rw", b.hostPath, config.WorkingDir),
+	}
+}
+
+func (b *ContainerConfigBuilder) getResourceLimits() container.Resources {
+	memoryBytes := b.req.MemoryLimit * 1024 * 1024
+
+	return container.Resources{
+		Memory:     memoryBytes,
+		MemorySwap: memoryBytes,
+		NanoCPUs:   1e9,
+	}
+}
+
+func (b *ContainerConfigBuilder) getCapabilities() []string {
+	return []string{"ALL"}
+}
+
+func (b *ContainerConfigBuilder) getSecurityOptions() []string {
+	return []string{
+		"no-new-privileges:true",
+	}
+}
+
+func (b *ContainerConfigBuilder) getTmpfsConfig() map[string]string {
+	return map[string]string{
+		"/tmp":         "rw,size=128m,exec,nodev,nosuid",
+		"/root/.cache": "rw,size=128m,noexec,nodev,nosuid",
+		"/go/pkg":      "rw,size=128m,noexec,nodev,nosuid",
+	}
+}
