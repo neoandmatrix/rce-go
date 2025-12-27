@@ -4,15 +4,19 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rce/docker"
 	"rce/types"
 )
 
-type SubmissionHandler struct {
-	executor *docker.Executor
+// TODO check this how appropriate is this.
+type Executor interface {
+	Execute(req types.SubmissionRequest) types.SubmissionResponse
 }
 
-func NewSubmissionHandler(executor *docker.Executor) *SubmissionHandler {
+type SubmissionHandler struct {
+	executor Executor
+}
+
+func NewSubmissionHandler(executor Executor) *SubmissionHandler {
 	return &SubmissionHandler{executor: executor}
 }
 

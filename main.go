@@ -18,7 +18,6 @@ func main() {
 		log.Fatalf("Failed to initialize Docker client: %v", err)
 	}
 
-	// Setup executor and handlers
 	executor := docker.NewExecutor(cli)
 	submissionHandler := handlers.NewSubmissionHandler(executor)
 
