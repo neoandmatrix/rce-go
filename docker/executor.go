@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
+	"github.com/moby/moby/api/pkg/stdcopy"
 
 	"rce/types"
 )
@@ -127,14 +128,19 @@ func (e *Executor) executeWithTimeout(ctx context.Context, containerID string, t
 }
 
 func (e *Executor) processResults(ctx context.Context, containerID string, status container.WaitResponse, duration float64) types.SubmissionResponse {
-	out, _ := e.client.ContainerLogs(ctx, containerID, client.ContainerLogsOptions{
+	out, err := e.client.ContainerLogs(ctx, containerID, client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 	})
+	if err != nil {
+		return types.SubmissionResponse{Status: "SystemError", Stderr: err.Error(), ExecutionTime: duration}
+	}
 	defer out.Close()
 
-	var stdoutBuf bytes.Buffer
-	io.Copy(&stdoutBuf, out)
+	var stdoutBuf, stderrBuf bytes.Buffer
+	if _, err := stdcopy.StdCopy(&stdoutBuf, &stderrBuf, out); err != nil {
+		return types.SubmissionResponse{Status: "SystemError", Stderr: err.Error(), ExecutionTime: duration}
+	}
 
 	verdict := "Accepted"
 	if status.StatusCode != 0 {
@@ -144,7 +150,7 @@ func (e *Executor) processResults(ctx context.Context, containerID string, statu
 	return types.SubmissionResponse{
 		Status:        verdict,
 		Stdout:        stdoutBuf.String(),
-		Stderr:        "",
+		Stderr:        stderrBuf.String(),
 		ExecutionTime: duration,
 	}
 }

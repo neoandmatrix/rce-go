@@ -61,11 +61,13 @@ func (b *ContainerConfigBuilder) getBinds() []string {
 
 func (b *ContainerConfigBuilder) getResourceLimits() container.Resources {
 	memoryBytes := b.req.MemoryLimit * 1024 * 1024
+	var pidLimit int64 = 40;
 
 	return container.Resources{
 		Memory:     memoryBytes,
 		MemorySwap: memoryBytes,
 		NanoCPUs:   1e9,
+		PidsLimit: 	&pidLimit,
 	}
 }
 
