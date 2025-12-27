@@ -1,4 +1,4 @@
-module github.com/neoandmatrix/rce
+module rce
 
 go 1.25.3
 
