@@ -8,21 +8,21 @@ Tests to ensure a single submission cannot crash the judge or starve other users
 
 * [ ] **Heap Overflow:** Program allocates memory in a loop until it hits the limit (e.g., `while(1) malloc(1MB)`).
 * [ ] **Stack Overflow:** Deep recursion exceeding stack size (check `ulimit -s` behavior).
-* [ ] **Static Memory:** Declaring massive global arrays (e.g., `int arr[10^9]`) causing segfaults or slow load times.
-* [ ] **OOM Killer check:** Ensure the OS/Container OOM killer kills *only* the user process, not the worker daemon.
+* [x] **Static Memory:** Declaring massive global arrays (e.g., `int arr[10^9]`) causing segfaults or slow load times.
+* [x] **OOM Killer check:** Ensure the OS/Container OOM killer kills *only* the user process, not the worker daemon.
 
 **CPU & Time**
 
-* [ ] **Infinite Loop:** Standard `while(true)` to ensure TLE works.
-* [ ] **Sleep/Stall:** Code that calls `sleep(1000)` to hold the worker hostage.
+* [x] **Infinite Loop:** Standard `while(true)` to ensure TLE works.
+* [x] **Sleep/Stall:** Code that calls `sleep(1000)` to hold the worker hostage.
 * [ ] **Clock Spoofing:** Attempting to alter or trick the system clock to bypass time measurement.
 
 **Process & System**
 
-* [ ] **Fork Bomb:** Recursive process creation (`while(1) fork()`) to exhaust PID limits.
+* [x] **Fork Bomb:** Recursive process creation (`while(1) fork()`) to exhaust PID limits.
 * [ ] **Zombie Processes:** Ensure killed processes are properly reaped and don't remain as zombies.
 * [ ] **Disk Filling:** Writing massive files to `/tmp` or `cwd` to exhaust disk space.
-* [ ] **Output Flooding:** Printing gigabytes of text to `stdout/stderr` (should truncate or error out).
+* [x] **Output Flooding:** Printing gigabytes of text to `stdout/stderr` (should truncate or error out).
 
 ### 2. Filesystem & Information Leakage
 
@@ -50,11 +50,11 @@ Tests to ensure isolation of the file system.
 
 Tests to ensure the code cannot communicate with the outside world.
 
-* [ ] **External Ping:** Attempt to ping `8.8.8.8`.
-* [ ] **DNS Resolution:** Attempt to resolve `google.com`.
-* [ ] **Package Install:** Attempt to use `pip`, `npm`, or `apt` to download packages.
-* [ ] **Localhost Scan:** Attempt to connect to `localhost` ports (e.g., Redis on 6379, Postgres on 5432).
-* [ ] **Socket Binding:** Attempt to bind a port (`listen`) and wait for connections.
+* [x] **External Ping:** Attempt to ping `8.8.8.8`.
+* [x] **DNS Resolution:** Attempt to resolve `google.com`.
+* [x] **Package Install:** Attempt to use `pip`, `npm`, or `apt` to download packages.
+* [x] **Localhost Scan:** Attempt to connect to `localhost` ports (e.g., Redis on 6379, Postgres on 5432).
+* [x] **Socket Binding:** Attempt to bind a port (`listen`) and wait for connections.
 
 ### 4. Compilation & Build-Time Attacks
 

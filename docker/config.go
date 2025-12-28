@@ -22,7 +22,7 @@ func NewContainerConfigBuilder(req types.SubmissionRequest, hostPath string) *Co
 }
 
 func (b *ContainerConfigBuilder) BuildConfig() *container.Config {
-	runCmd := []string{"sh", "-c", "go build -o /tmp/solution main.go && /tmp/solution"}
+	runCmd := []string{"sh", "-c", "go build -o /tmp/solution main.go && /tmp/solution | head -n 50"}
 
 	return &container.Config{
 		Image:           config.SandboxImage,
@@ -46,6 +46,7 @@ func (b *ContainerConfigBuilder) BuildHostConfig() *container.HostConfig {
 		Privileged:     false,
 		AutoRemove:     true,
 		Tmpfs:          b.getTmpfsConfig(),
+		// NetworkMode:    "bridge",
 	}
 }
 

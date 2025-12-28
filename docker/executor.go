@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
-	"github.com/moby/moby/api/pkg/stdcopy"
 
 	"rce/types"
 )
@@ -108,26 +108,51 @@ func (e *Executor) executeWithTimeout(ctx context.Context, containerID string, t
 		return types.SubmissionResponse{Status: "SystemError", Stderr: "Failed to start container"}
 	}
 
+	// Start collecting stats while container is running
+	statsJSON, err := e.client.ContainerStats(ctx, containerID, client.ContainerStatsOptions{Stream: true})
+	if err != nil {
+		return types.SubmissionResponse{Status: "SystemError", Stderr: err.Error()}
+	}
+	defer statsJSON.Body.Close()
+
+	// Channel to collect stats
+	statsCh := make(chan []byte, 1)
+	go func() {
+		buf := make([]byte, 8192)
+		if n, err := statsJSON.Body.Read(buf); err == nil {
+			statsCh <- buf[:n]
+		}
+	}()
+
 	statusCh := e.client.ContainerWait(ctx, containerID, client.ContainerWaitOptions{
 		Condition: container.WaitConditionNotRunning,
 	})
 
 	var status container.WaitResponse
+	var stats []byte
+
 	select {
 	case err := <-statusCh.Error:
 		return types.SubmissionResponse{Status: "SystemError", Stderr: err.Error()}
 	case status = <-statusCh.Result:
-
+		stats = <-statsCh // Get the stats we collected
 	case <-time.After(time.Duration(timeLimit) * time.Second):
-		e.client.ContainerKill(ctx, containerID, client.ContainerKillOptions{})
+		fmt.Println("attempting to remove")
+		killResult, err := e.client.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true})
+		fmt.Println(killResult, " error ", err)
 		return types.SubmissionResponse{Status: "TLE", ExecutionTime: float64(timeLimit)}
 	}
 
+	// NOW check the state after container stopped
+	
+
 	duration := time.Since(startTime).Seconds()
+	fmt.Println("Stats:", string(stats))
 	return e.processResults(ctx, containerID, status, duration)
 }
 
 func (e *Executor) processResults(ctx context.Context, containerID string, status container.WaitResponse, duration float64) types.SubmissionResponse {
+
 	out, err := e.client.ContainerLogs(ctx, containerID, client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
@@ -142,9 +167,20 @@ func (e *Executor) processResults(ctx context.Context, containerID string, statu
 		return types.SubmissionResponse{Status: "SystemError", Stderr: err.Error(), ExecutionTime: duration}
 	}
 
+	stateJson, err := e.client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{Size: false})
+	if err != nil {
+		return types.SubmissionResponse{Status: "SystemError", Stderr: err.Error()}
+	}
+	isOOMKilled := stateJson.Container.State.OOMKilled
+
+	if isOOMKilled {
+		return types.SubmissionResponse{Status: "MLE", Stderr: "", ExecutionTime: duration}
+	}
+
 	verdict := "Accepted"
 	if status.StatusCode != 0 {
 		verdict = "RE"
+		// fmt.Println(state)
 	}
 
 	return types.SubmissionResponse{
