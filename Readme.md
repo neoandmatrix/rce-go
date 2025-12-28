@@ -33,13 +33,13 @@ Tests to ensure isolation of the file system.
 * [ ] **Read System Files:** Attempt to read `/etc/passwd`, `/etc/shadow`, `/etc/hosts`.
 * [ ] **Read Environment:** Access `/proc/self/environ` to look for API keys/secrets passed to the runner.
 * [ ] **Read Neighboring Processes:** Access `/proc/[pid]/cmdline` of other running processes.
-* [ ] **Read Judge Source:** Attempt to find and read the source code of the judge script itself.
+* [x] **Read Judge Source:** Attempt to find and read the source code of the judge script itself.
 
 **Write/Execute Access**
 
-* [ ] **Write to Root:** Attempt to create files in `/`, `/bin`, or `/usr`.
-* [ ] **Overwrite Binaries:** Attempt to overwrite standard tools like `ls`, `cat`, or the compiled executable itself.
-* [ ] **Execution:** Attempt to execute `/bin/sh`, `/bin/bash`, or `/usr/bin/python` directly via `system()` or `execve()`.
+* [x] **Write to Root:** Attempt to create files in `/`, `/bin`, or `/usr`.
+* [x] **Overwrite Binaries:** Attempt to overwrite standard tools like `ls`, `cat`, or the compiled executable itself.
+* [x] **Execution:** Attempt to execute `/bin/sh`, `/bin/bash`, or `/usr/bin/python` directly via `system()` or `execve()`.
 
 **Path Attacks**
 
