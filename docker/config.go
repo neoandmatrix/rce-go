@@ -3,6 +3,7 @@ package docker
 import (
 	"fmt"
 
+	"github.com/docker/go-units"
 	"github.com/moby/moby/api/types/container"
 
 	"rce/config"
@@ -60,6 +61,9 @@ func (b *ContainerConfigBuilder) BuildHostConfig() *container.HostConfig {
 			"/proc/scsi",
 			"/sys/firmware",
 			"/sys/devices/virtual/powercap",
+			"/proc/self/environ",  // Mask environment variables
+			"/proc/*/environ",     // Mask other process envs
+			"/proc/*/cmdline",     // Mask other process command lines
 		},
 		ReadonlyPaths: []string{
 			"/proc/asound",
@@ -69,6 +73,9 @@ func (b *ContainerConfigBuilder) BuildHostConfig() *container.HostConfig {
 			"/proc/sys",
 			"/proc/sysrq-trigger",
 			"/etc",
+			"/etc/passwd",
+			"/etc/shadow",
+			"/etc/hosts",
 		},
 	}
 }
@@ -79,7 +86,7 @@ func (b *ContainerConfigBuilder) getRuntime() string {
 
 func (b *ContainerConfigBuilder) getBinds() []string {
 	return []string{
-		fmt.Sprintf("%s:%s:rw", b.hostPath, config.WorkingDir),
+		fmt.Sprintf("%s:%s:ro", b.hostPath, config.WorkingDir),
 	}
 }
 
@@ -92,6 +99,10 @@ func (b *ContainerConfigBuilder) getResourceLimits() container.Resources {
 		MemorySwap: memoryBytes,
 		NanoCPUs:   1e9,
 		PidsLimit:  &pidLimit,
+		Ulimits: []*units.Ulimit{
+			{Name: "stack", Soft: 8388608, Hard: 8388608},
+			{Name: "nofile", Soft: 256, Hard: 512},
+		},
 	}
 }
 
