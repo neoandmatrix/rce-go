@@ -23,8 +23,8 @@ func NewContainerConfigBuilder(req types.SubmissionRequest, hostPath string) *Co
 }
 
 func (b *ContainerConfigBuilder) BuildConfig() *container.Config {
-	runCmd := []string{"sh", "-c", "go build -o /tmp/solution main.go && /tmp/solution | head -n 50"}
-	// timeout := 5
+	// Split into two steps: compile first, then execute
+	runCmd := []string{"sh", "-c", "go build -o /tmp/solution main.go && { time /tmp/solution | head -n 50; } 2>&1"}
 
 	return &container.Config{
 		Image:           config.SandboxImage,
@@ -61,9 +61,9 @@ func (b *ContainerConfigBuilder) BuildHostConfig() *container.HostConfig {
 			"/proc/scsi",
 			"/sys/firmware",
 			"/sys/devices/virtual/powercap",
-			"/proc/self/environ",  // Mask environment variables
-			"/proc/*/environ",     // Mask other process envs
-			"/proc/*/cmdline",     // Mask other process command lines
+			"/proc/self/environ", // Mask environment variables
+			"/proc/*/environ",    // Mask other process envs
+			"/proc/*/cmdline",    // Mask other process command lines
 		},
 		ReadonlyPaths: []string{
 			"/proc/asound",
