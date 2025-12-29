@@ -68,7 +68,7 @@ func (b *ContainerConfigBuilder) BuildHostConfig() *container.HostConfig {
 			"/proc/irq",
 			"/proc/sys",
 			"/proc/sysrq-trigger",
-			"/etc", // Make /etc read-only
+			"/etc",
 		},
 	}
 }
