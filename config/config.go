@@ -1,7 +1,7 @@
 package config
 
 const (
-	SandboxImage = "golang:1.24-alpine"
+	SandboxImage = "rce-sandbox:latest" // Changed from golang:1.24-alpine
 	WorkingDir   = "/app"
 	ServerPort   = ":8080"
 )

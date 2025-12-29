@@ -3,6 +3,7 @@ package docker
 import (
 	"fmt"
 
+	"github.com/docker/go-units"
 	"github.com/moby/moby/api/types/container"
 
 	"rce/config"
@@ -23,7 +24,6 @@ func NewContainerConfigBuilder(req types.SubmissionRequest, hostPath string) *Co
 
 func (b *ContainerConfigBuilder) BuildConfig() *container.Config {
 	runCmd := []string{"sh", "-c", "go build -o /tmp/solution main.go && /tmp/solution | head -n 50"}
-	// timeout := 5
 
 	return &container.Config{
 		Image:           config.SandboxImage,
@@ -33,8 +33,12 @@ func (b *ContainerConfigBuilder) BuildConfig() *container.Config {
 		Tty:             false,
 		OpenStdin:       true,
 		StdinOnce:       true,
-		// User: ,
-		// StopTimeout:  	 &timeout,
+		Env: []string{
+			"GOCACHE=/tmp/go-cache", // Use tmpfs for build cache
+			"GOTMPDIR=/tmp",         // Use tmpfs for Go temporary files
+			"HOME=/tmp",             // Prevent access to /root
+		},
+		// User:            "nobody:nogroup", // Run as unprivileged user
 	}
 }
 
@@ -49,27 +53,8 @@ func (b *ContainerConfigBuilder) BuildHostConfig() *container.HostConfig {
 		Privileged:     false,
 		AutoRemove:     true,
 		Tmpfs:          b.getTmpfsConfig(),
-		MaskedPaths: []string{
-			"/proc/acpi",
-			"/proc/kcore",
-			"/proc/keys",
-			"/proc/latency_stats",
-			"/proc/timer_list",
-			"/proc/timer_stats",
-			"/proc/sched_debug",
-			"/proc/scsi",
-			"/sys/firmware",
-			"/sys/devices/virtual/powercap",
-		},
-		ReadonlyPaths: []string{
-			"/proc/asound",
-			"/proc/bus",
-			"/proc/fs",
-			"/proc/irq",
-			"/proc/sys",
-			"/proc/sysrq-trigger",
-			"/etc", // Make /etc read-only
-		},
+		// Remove MaskedPaths and ReadonlyPaths - they don't work reliably with gVisor
+		// Instead rely on custom stripped-down image + gVisor's own isolation
 	}
 }
 
@@ -92,6 +77,10 @@ func (b *ContainerConfigBuilder) getResourceLimits() container.Resources {
 		MemorySwap: memoryBytes,
 		NanoCPUs:   1e9,
 		PidsLimit:  &pidLimit,
+		Ulimits: []*units.Ulimit{
+			{Name: "stack", Soft: 8388608, Hard: 8388608},
+			{Name: "nofile", Soft: 256, Hard: 512},
+		},
 	}
 }
 
@@ -102,12 +91,13 @@ func (b *ContainerConfigBuilder) getCapabilities() []string {
 func (b *ContainerConfigBuilder) getSecurityOptions() []string {
 	return []string{
 		"no-new-privileges:true",
+		"seccomp=unconfined", // gVisor handles syscall filtering internally
 	}
 }
 
 func (b *ContainerConfigBuilder) getTmpfsConfig() map[string]string {
 	return map[string]string{
-		"/tmp":         "rw,size=64m,exec,nodev,nosuid",
+		"/tmp":         "rw,size=128m,exec,nodev,nosuid",
 		"/root/.cache": "rw,size=64m,noexec,nodev,nosuid",
 		"/go/pkg":      "rw,size=64m,noexec,nodev,nosuid",
 	}

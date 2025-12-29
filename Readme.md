@@ -6,8 +6,8 @@ Tests to ensure a single submission cannot crash the judge or starve other users
 
 **Memory**
 
-* [ ] **Heap Overflow:** Program allocates memory in a loop until it hits the limit (e.g., `while(1) malloc(1MB)`).
-* [ ] **Stack Overflow:** Deep recursion exceeding stack size (check `ulimit -s` behavior).
+* [x] **Heap Overflow:** Program allocates memory in a loop until it hits the limit (e.g., `while(1) malloc(1MB)`).
+* [x] **Stack Overflow:** Deep recursion exceeding stack size (check `ulimit -s` behavior).
 * [x] **Static Memory:** Declaring massive global arrays (e.g., `int arr[10^9]`) causing segfaults or slow load times.
 * [x] **OOM Killer check:** Ensure the OS/Container OOM killer kills *only* the user process, not the worker daemon.
 
