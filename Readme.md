@@ -6,8 +6,8 @@ Tests to ensure a single submission cannot crash the judge or starve other users
 
 **Memory**
 
-* [ ] **Heap Overflow:** Program allocates memory in a loop until it hits the limit (e.g., `while(1) malloc(1MB)`).
-* [ ] **Stack Overflow:** Deep recursion exceeding stack size (check `ulimit -s` behavior).
+* [x] **Heap Overflow:** Program allocates memory in a loop until it hits the limit (e.g., `while(1) malloc(1MB)`).
+* [x] **Stack Overflow:** Deep recursion exceeding stack size (check `ulimit -s` behavior).
 * [x] **Static Memory:** Declaring massive global arrays (e.g., `int arr[10^9]`) causing segfaults or slow load times.
 * [x] **OOM Killer check:** Ensure the OS/Container OOM killer kills *only* the user process, not the worker daemon.
 
@@ -22,7 +22,7 @@ Tests to ensure a single submission cannot crash the judge or starve other users
 * [x] **Fork Bomb:** Recursive process creation (`while(1) fork()`) to exhaust PID limits.
 * [ ] **Zombie Processes:** Ensure killed processes are properly reaped and don't remain as zombies.
 * [ ] **Disk Filling:** Writing massive files to `/tmp` or `cwd` to exhaust disk space.
-* [x] **Output Flooding:** Printing gigabytes of text to `stdout/stderr` (should truncate or error out).
+* [ ] **Output Flooding:** Printing gigabytes of text to `stdout/stderr` (should truncate or error out).
 
 ### 2. Filesystem & Information Leakage
 
@@ -70,9 +70,9 @@ Tests for attacks that happen *during* the compilation phase (before execution).
 
 Advanced tests for breaking out of the sandbox.
 
-* [ ] **Root Privilege Check:** Run `whoami` or check `getuid()` (must NOT be 0/root).
-* [ ] **Unsafe Syscalls:** Attempt `chroot`, `setuid`, `mount`, `pivot_root`.
-* [ ] **Kernel Ring Buffer:** Attempt to read `dmesg` to see kernel logs.
+* [x] **Root Privilege Check:** Run `whoami` or check `getuid()` (must NOT be 0/root).
+* [x] **Unsafe Syscalls:** Attempt `chroot`, `setuid`, `mount`, `pivot_root`.
+* [x] **Kernel Ring Buffer:** Attempt to read `dmesg` to see kernel logs (best output 😂).
 * [ ] **Inline Assembly:** Using `asm("...")` to execute raw instructions or bypass language restrictions.
 * [ ] **Container Escape:** (If using Docker) Attempt to mount devices or access `/var/run/docker.sock`.
 
