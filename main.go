@@ -22,6 +22,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/submit", submissionHandler.HandleSubmit)
+	mux.HandleFunc("/health", handlers.HealthHandler)
 
 	log.Printf("RCE Engine running on %s", config.ServerPort)
 	if err := http.ListenAndServe(config.ServerPort, mux); err != nil {

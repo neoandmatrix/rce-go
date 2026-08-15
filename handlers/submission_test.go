@@ -12,12 +12,12 @@ import (
 )
 
 type mockExecutor struct {
-	calls int32
+	calls atomic.Int32
 	resp  types.SubmissionResponse
 }
 
 func (m *mockExecutor) Execute(req types.SubmissionRequest) types.SubmissionResponse {
-	atomic.AddInt32(&m.calls, 1)
+	m.calls.Add(1)
 	return m.resp
 }
 
@@ -74,8 +74,8 @@ func TestHandleSubmit_OK_ExecutesAndReturnsJSON(t *testing.T) {
 	if ct := w.Header().Get("Content-Type"); ct != "application/json" {
 		t.Fatalf("expected Content-Type application/json, got %q", ct)
 	}
-	if atomic.LoadInt32(&m.calls) != 1 {
-		t.Fatalf("expected executor to be called once, got %d", atomic.LoadInt32(&m.calls))
+	if m.calls.Load() != 1 {
+		t.Fatalf("expected executor to be called once, got %d", m.calls.Load())
 	}
 
 	var got types.SubmissionResponse

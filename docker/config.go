@@ -61,9 +61,9 @@ func (b *ContainerConfigBuilder) BuildHostConfig() *container.HostConfig {
 			"/proc/scsi",
 			"/sys/firmware",
 			"/sys/devices/virtual/powercap",
-			"/proc/self/environ", // Mask environment variables
-			"/proc/*/environ",    // Mask other process envs
-			"/proc/*/cmdline",    // Mask other process command lines
+			"/proc/self/environ",
+			"/proc/*/environ",
+			"/proc/*/cmdline",
 		},
 		ReadonlyPaths: []string{
 			"/proc/asound",

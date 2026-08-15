@@ -52,7 +52,9 @@ func TestContainerConfigBuilder_BuildHostConfig(t *testing.T) {
 		t.Fatalf("expected privileged false")
 	}
 
-	wantBind := hostPath + ":" + config.WorkingDir + ":rw"
+	// The source is mounted read-only (:ro): the build output goes to the
+	// writable /tmp tmpfs, so the workspace itself never needs to be writable.
+	wantBind := hostPath + ":" + config.WorkingDir + ":ro"
 	found := false
 	for _, b := range hc.Binds {
 		if b == wantBind {

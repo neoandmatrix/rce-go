@@ -12,5 +12,6 @@ type SubmissionResponse struct {
 	Status        string  `json:"status"` // Accepted, TLE, MLE, RE, CE, SystemError
 	Stdout        string  `json:"stdout"`
 	Stderr        string  `json:"stderr"`
-	ExecutionTime float64 `json:"execution_time"`
+	ExecutionTime float64 `json:"execution_time"` // Wall-clock seconds
+	MemoryUsed    int64   `json:"memory_used"`    // Peak memory in kilobytes
 }
