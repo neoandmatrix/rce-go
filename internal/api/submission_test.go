@@ -1,4 +1,4 @@
-package handlers
+package api
 
 import (
 	"bytes"
@@ -8,15 +8,15 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"rce/types"
+	"rce/internal/models"
 )
 
 type mockExecutor struct {
 	calls atomic.Int32
-	resp  types.SubmissionResponse
+	resp  models.SubmissionResponse
 }
 
-func (m *mockExecutor) Execute(req types.SubmissionRequest) types.SubmissionResponse {
+func (m *mockExecutor) Execute(req models.SubmissionRequest) models.SubmissionResponse {
 	m.calls.Add(1)
 	return m.resp
 }
@@ -47,7 +47,7 @@ func TestHandleSubmit_BadJSON(t *testing.T) {
 
 func TestHandleSubmit_OK_ExecutesAndReturnsJSON(t *testing.T) {
 	m := &mockExecutor{
-		resp: types.SubmissionResponse{
+		resp: models.SubmissionResponse{
 			Status:        "Accepted",
 			Stdout:        "out",
 			Stderr:        "",
@@ -56,7 +56,7 @@ func TestHandleSubmit_OK_ExecutesAndReturnsJSON(t *testing.T) {
 	}
 	h := NewSubmissionHandler(m)
 
-	body, _ := json.Marshal(types.SubmissionRequest{
+	body, _ := json.Marshal(models.SubmissionRequest{
 		Language:    "go",
 		SourceCode:  "ZHVtbXk=", // "dummy"
 		Stdin:       "",
@@ -78,7 +78,7 @@ func TestHandleSubmit_OK_ExecutesAndReturnsJSON(t *testing.T) {
 		t.Fatalf("expected executor to be called once, got %d", m.calls.Load())
 	}
 
-	var got types.SubmissionResponse
+	var got models.SubmissionResponse
 	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}

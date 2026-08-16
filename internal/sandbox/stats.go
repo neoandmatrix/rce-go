@@ -1,8 +1,9 @@
-package docker
+package sandbox
 
 import (
 	"encoding/json"
 	"io"
+	"time"
 )
 
 // statsSample is a minimal projection of the Docker container stats JSON stream.
@@ -45,4 +46,16 @@ func peakMemoryFromStats(r io.Reader) uint64 {
 // memory usage in the submission response.
 func bytesToKB(b uint64) int64 {
 	return int64(b / 1024)
+}
+
+// readPeak returns the peak memory (bytes) reported by the sampler goroutine,
+// waiting briefly for the stats stream to drain. It never blocks indefinitely,
+// so a container whose stats stream fails to close cannot hang a request.
+func readPeak(ch <-chan uint64) uint64 {
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(statsDrainWait):
+		return 0
+	}
 }

@@ -1,15 +1,15 @@
-package handlers
+package api
 
 import (
 	"encoding/json"
 	"net/http"
 
-	"rce/types"
+	"rce/internal/models"
 )
 
 // TODO check this how appropriate is this.
 type Executor interface {
-	Execute(req types.SubmissionRequest) types.SubmissionResponse
+	Execute(req models.SubmissionRequest) models.SubmissionResponse
 }
 
 type SubmissionHandler struct {
@@ -27,7 +27,7 @@ func (h *SubmissionHandler) HandleSubmit(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var req types.SubmissionRequest
+	var req models.SubmissionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]string{"error": "Invalid request format"})

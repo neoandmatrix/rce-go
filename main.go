@@ -6,9 +6,10 @@ import (
 
 	"github.com/moby/moby/client"
 
-	"rce/config"
-	"rce/docker"
-	"rce/handlers"
+	"rce/internal/api"
+	"rce/internal/config"
+	"rce/internal/judge"
+	"rce/internal/sandbox"
 )
 
 func main() {
@@ -17,15 +18,17 @@ func main() {
 		log.Fatalf("Failed to initialize Docker client: %v", err)
 	}
 
-	executor := docker.NewExecutor(cli)
-	submissionHandler := handlers.NewSubmissionHandler(executor)
+	executor := sandbox.NewExecutor(cli)
+	submissionHandler := api.NewSubmissionHandler(executor)
+	judgeHandler := api.NewJudgeHandler(judge.New(executor))
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/submit", submissionHandler.HandleSubmit)
-	mux.HandleFunc("/health", handlers.HealthHandler)
+	mux.HandleFunc("/judge", judgeHandler.HandleJudge)
+	mux.HandleFunc("/health", api.HealthHandler)
 
 	log.Printf("RCE Engine running on %s", config.ServerPort)
 	if err := http.ListenAndServe(config.ServerPort, mux); err != nil {
 		log.Fatalf("Server failed to start: %v", err)
-	}	
+	}
 }
