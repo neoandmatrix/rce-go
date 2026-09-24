@@ -4,11 +4,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/docker/go-units"
+
 	"rce/internal/judge/languages"
 )
 
 func TestBuildContainerConfig_RunStep(t *testing.T) {
-	cfg := buildContainerConfig(languages.Go, languages.Go.RunCmd, true)
+	cfg := buildContainerConfig(languages.Go, languages.Go.RunCmd, true, "1234:1234")
 
 	if cfg.Image != languages.Go.Image {
 		t.Fatalf("expected image %q, got %q", languages.Go.Image, cfg.Image)
@@ -22,10 +24,16 @@ func TestBuildContainerConfig_RunStep(t *testing.T) {
 	if !cfg.OpenStdin || !cfg.StdinOnce {
 		t.Fatalf("expected stdin enabled and StdinOnce true for a run step")
 	}
+	if cfg.User != "1234:1234" {
+		t.Fatalf("expected explicit non-root user, got %q", cfg.User)
+	}
+	if !contains(cfg.Env, "HOME=/tmp") || !contains(cfg.Env, "GOCACHE=/tmp/go-build") {
+		t.Fatalf("expected writable non-root cache environment, got %#v", cfg.Env)
+	}
 }
 
 func TestBuildContainerConfig_CompileStepNoStdin(t *testing.T) {
-	cfg := buildContainerConfig(languages.Go, languages.Go.CompileCmd, false)
+	cfg := buildContainerConfig(languages.Go, languages.Go.CompileCmd, false, "1234:1234")
 	if cfg.OpenStdin || cfg.StdinOnce {
 		t.Fatalf("compile step should not open stdin")
 	}
@@ -51,6 +59,12 @@ func TestBuildHostConfig_SecurityAndMounts(t *testing.T) {
 	if hc.AutoRemove {
 		t.Fatalf("expected AutoRemove false (we remove explicitly)")
 	}
+	if hc.Init == nil || !*hc.Init {
+		t.Fatalf("expected container init enabled for child reaping")
+	}
+	if hc.LogConfig.Type != "local" || hc.LogConfig.Config["max-size"] != "2m" || hc.LogConfig.Config["max-file"] != "1" {
+		t.Fatalf("expected bounded local log driver, got %+v", hc.LogConfig)
+	}
 	if len(hc.CapDrop) != 1 || hc.CapDrop[0] != "ALL" {
 		t.Fatalf("expected all capabilities dropped, got %#v", hc.CapDrop)
 	}
@@ -75,10 +89,18 @@ func TestBuildHostConfig_SecurityAndMounts(t *testing.T) {
 	if hc.Resources.PidsLimit == nil || *hc.Resources.PidsLimit != pidLimit {
 		t.Fatalf("expected PidsLimit=%d", pidLimit)
 	}
-	for _, k := range []string{"/tmp", "/root/.cache", "/go/pkg"} {
+	assertUlimit(t, hc.Resources.Ulimits, "core", 0, 0)
+	assertUlimit(t, hc.Resources.Ulimits, "fsize", maxFileBytes, maxFileBytes)
+	for _, k := range []string{"/tmp"} {
 		if _, ok := hc.Tmpfs[k]; !ok {
 			t.Fatalf("expected tmpfs mount for %q", k)
 		}
+	}
+	if !strings.Contains(hc.Tmpfs["/tmp"], "mode=1777") {
+		t.Fatalf("expected /tmp mode=1777 for non-root processes, got %q", hc.Tmpfs["/tmp"])
+	}
+	if !strings.Contains(hc.Tmpfs["/tmp"], "noexec") {
+		t.Fatalf("expected noexec /tmp, got %q", hc.Tmpfs["/tmp"])
 	}
 }
 
@@ -90,6 +112,19 @@ func TestBuildHostConfig_WritableBuildAndUnlimitedMemForCompile(t *testing.T) {
 	if hc.Resources.Memory != 0 || hc.Resources.MemorySwap != 0 {
 		t.Fatalf("expected unlimited memory for compile (0), got mem=%d swap=%d", hc.Resources.Memory, hc.Resources.MemorySwap)
 	}
+}
+
+func assertUlimit(t *testing.T, limits []*units.Ulimit, name string, soft, hard int64) {
+	t.Helper()
+	for _, limit := range limits {
+		if limit.Name == name {
+			if limit.Soft != soft || limit.Hard != hard {
+				t.Fatalf("ulimit %s = %d/%d, want %d/%d", name, limit.Soft, limit.Hard, soft, hard)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing ulimit %s", name)
 }
 
 func contains(haystack []string, needle string) bool {

@@ -1,23 +1,28 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
 	"rce/internal/models"
 )
 
-// TODO check this how appropriate is this.
 type Executor interface {
-	Execute(req models.SubmissionRequest) models.SubmissionResponse
+	Execute(ctx context.Context, req models.SubmissionRequest) models.SubmissionResponse
 }
 
 type SubmissionHandler struct {
 	executor Executor
+	limiter  *ExecutionLimiter
 }
 
-func NewSubmissionHandler(executor Executor) *SubmissionHandler {
-	return &SubmissionHandler{executor: executor}
+func NewSubmissionHandler(executor Executor, limiter ...*ExecutionLimiter) *SubmissionHandler {
+	h := &SubmissionHandler{executor: executor}
+	if len(limiter) > 0 {
+		h.limiter = limiter[0]
+	}
+	return h
 }
 
 func (h *SubmissionHandler) HandleSubmit(w http.ResponseWriter, r *http.Request) {
@@ -28,13 +33,26 @@ func (h *SubmissionHandler) HandleSubmit(w http.ResponseWriter, r *http.Request)
 	}
 
 	var req models.SubmissionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "Invalid request format"})
+	if err := decodeJSON(w, r, maxSubmissionBodyBytes, &req); err != nil {
+		writeJSON(w, requestErrorStatus(err), map[string]string{"error": "Invalid request format"})
+		return
+	}
+	if msg, ok := validateSubmission(req); !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
 		return
 	}
 
-	result := h.executor.Execute(req)
+	if h.limiter != nil && !h.limiter.Acquire() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "judge capacity exhausted; retry later"})
+		return
+	}
+	if h.limiter != nil {
+		defer h.limiter.Release()
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), submissionRequestTimeout)
+	defer cancel()
+	result := h.executor.Execute(ctx, req)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

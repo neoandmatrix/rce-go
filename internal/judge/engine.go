@@ -29,7 +29,7 @@ func New(runner sandbox.Runner) *Engine {
 // a single aggregated verdict. Evaluation stops at the first non-AC test case
 // (ADR-0005). Per-test classification precedence is TLE > MLE > OLE > RE, then
 // output comparison (AC/WA).
-func (e *Engine) Judge(ctx context.Context, req models.JudgeRequest) models.JudgeResult {
+func (e *Engine) Judge(ctx context.Context, req models.JudgeRequest) (result models.JudgeResult) {
 	lang, ok := languages.Lookup(req.Language)
 	if !ok {
 		return sysErr(fmt.Sprintf("unsupported language %q (supported: %v)", req.Language, languages.Supported()))
@@ -44,7 +44,11 @@ func (e *Engine) Judge(ctx context.Context, req models.JudgeRequest) models.Judg
 	if err != nil {
 		return sysErr(err.Error())
 	}
-	defer job.Close()
+	defer func() {
+		if err := job.Close(); err != nil {
+			result = sysErr("cleanup workspace: " + err.Error())
+		}
+	}()
 
 	// 1. Compile once.
 	if c := job.Compile(ctx); c.SysErr != nil {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,12 +13,15 @@ import (
 )
 
 type mockExecutor struct {
-	calls atomic.Int32
-	resp  models.SubmissionResponse
+	calls       atomic.Int32
+	resp        models.SubmissionResponse
+	hadDeadline atomic.Bool
 }
 
-func (m *mockExecutor) Execute(req models.SubmissionRequest) models.SubmissionResponse {
+func (m *mockExecutor) Execute(ctx context.Context, req models.SubmissionRequest) models.SubmissionResponse {
 	m.calls.Add(1)
+	_, ok := ctx.Deadline()
+	m.hadDeadline.Store(ok)
 	return m.resp
 }
 
@@ -76,6 +80,9 @@ func TestHandleSubmit_OK_ExecutesAndReturnsJSON(t *testing.T) {
 	}
 	if m.calls.Load() != 1 {
 		t.Fatalf("expected executor to be called once, got %d", m.calls.Load())
+	}
+	if !m.hadDeadline.Load() {
+		t.Fatal("expected bounded submission context")
 	}
 
 	var got models.SubmissionResponse

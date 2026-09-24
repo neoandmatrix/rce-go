@@ -3,6 +3,7 @@ package judge
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"testing"
 
 	"rce/internal/models"
@@ -19,6 +20,7 @@ type fakeJob struct {
 	runs     []sandbox.RunResult
 	runCalls int
 	closed   bool
+	closeErr error
 }
 
 func (j *fakeJob) Compile(ctx context.Context) sandbox.CompileResult { return j.compile }
@@ -29,7 +31,7 @@ func (j *fakeJob) Run(ctx context.Context, input []byte, lim sandbox.Limits) san
 	return r
 }
 
-func (j *fakeJob) Close() error { j.closed = true; return nil }
+func (j *fakeJob) Close() error { j.closed = true; return j.closeErr }
 
 type fakeRunner struct {
 	job         *fakeJob
@@ -131,6 +133,24 @@ func TestJudge_CompileError(t *testing.T) {
 	}
 	if job.runCalls != 0 {
 		t.Fatalf("runCalls = %d, want 0 (no runs after CE)", job.runCalls)
+	}
+}
+
+func TestJudge_WorkspaceCleanupFailureBecomesSystemError(t *testing.T) {
+	job := &fakeJob{
+		compile:  sandbox.CompileResult{OK: true},
+		runs:     []sandbox.RunResult{{Stdout: []byte("ok")}},
+		closeErr: errors.New("permission denied"),
+	}
+	e := New(&fakeRunner{job: job})
+
+	res := e.Judge(context.Background(), req(tc("", "ok")))
+
+	if res.Status != models.StatusSystemError {
+		t.Fatalf("status = %q, want SystemError", res.Status)
+	}
+	if !job.closed {
+		t.Fatal("expected cleanup attempt")
 	}
 }
 

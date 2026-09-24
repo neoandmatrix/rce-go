@@ -4,6 +4,8 @@
 package languages
 
 import (
+	"sort"
+
 	"rce/internal/config"
 	"rce/internal/models"
 )
@@ -12,17 +14,41 @@ import (
 // The source is mounted read-only at /app; the binary is written to the writable
 // /build mount so it persists from the compile container to the run containers.
 var Go = models.Language{
-	Name:       "go",
-	Image:      config.SandboxImage,
-	SourceFile: "main.go",
-	CompileCmd: []string{"sh", "-c", "cd /app && go build -o /build/solution main.go"},
-	RunCmd:     []string{"/build/solution"},
+	Name:            "go",
+	Image:           config.GoSandboxImage,
+	SourceFile:      "main.go",
+	CompileCmd:      []string{"go", "build", "-o", "/build/solution", "/app/main.go"},
+	RunCmd:          []string{"/build/solution"},
+	CompileMemoryMB: 512,
 }
 
-// registry maps a canonical language id to its definition.
-// Phase 2 adds C++ and Python here.
+// Cpp compiles C++20 source with common competitive-programming optimizations.
+// The binary is dynamically linked and executed in the same image, avoiding the
+// portability and build-cost trade-offs of forcing a static binary.
+var Cpp = models.Language{
+	Name:            "cpp",
+	Image:           config.CppSandboxImage,
+	SourceFile:      "main.cpp",
+	CompileCmd:      []string{"g++", "-std=c++20", "-O2", "-pipe", "-o", "/build/solution", "/app/main.cpp"},
+	RunCmd:          []string{"/build/solution"},
+	CompileMemoryMB: 768,
+}
+
+// Python is interpreted, so CompileCmd is nil and Job.Compile returns without
+// creating a container. -I isolates Python from user/site configuration and -B
+// avoids trying to write __pycache__ beside the read-only source file.
+var Python = models.Language{
+	Name:       "python",
+	Image:      config.PythonSandboxImage,
+	SourceFile: "main.py",
+	RunCmd:     []string{"python3", "-I", "-B", "/app/main.py"},
+}
+
+// registry maps each canonical language id to its definition.
 var registry = map[string]models.Language{
-	Go.Name: Go,
+	Go.Name:     Go,
+	Cpp.Name:    Cpp,
+	Python.Name: Python,
 }
 
 // Lookup returns the language definition for a canonical id (e.g. "go") and
@@ -38,5 +64,6 @@ func Supported() []string {
 	for name := range registry {
 		out = append(out, name)
 	}
+	sort.Strings(out)
 	return out
 }

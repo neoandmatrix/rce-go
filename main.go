@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/moby/moby/client"
 
@@ -19,8 +20,9 @@ func main() {
 	}
 
 	executor := sandbox.NewExecutor(cli)
-	submissionHandler := api.NewSubmissionHandler(executor)
-	judgeHandler := api.NewJudgeHandler(judge.New(executor))
+	executionLimiter := api.NewExecutionLimiter(config.MaxConcurrentExecutions)
+	submissionHandler := api.NewSubmissionHandler(executor, executionLimiter)
+	judgeHandler := api.NewJudgeHandler(judge.New(executor), executionLimiter)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/submit", submissionHandler.HandleSubmit)
@@ -28,7 +30,16 @@ func main() {
 	mux.HandleFunc("/health", api.HealthHandler)
 
 	log.Printf("RCE Engine running on %s", config.ServerPort)
-	if err := http.ListenAndServe(config.ServerPort, mux); err != nil {
+	server := &http.Server{
+		Addr:              config.ServerPort,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       20 * time.Second,
+		WriteTimeout:      3 * time.Minute, // temporary while judging is synchronous
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+	if err := server.ListenAndServe(); err != nil {
 		log.Fatalf("Server failed to start: %v", err)
 	}
 }

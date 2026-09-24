@@ -9,11 +9,12 @@ package models
 //   - Compiled artifacts are written to /build (writable during compile,
 //     read-only during run).
 type Language struct {
-	Name       string   // Canonical id: "go", "cpp", "python"
-	Image      string   // Sandbox container image
-	SourceFile string   // Filename to write the source as, e.g. "main.go"
-	CompileCmd []string // Command to compile; nil/empty for interpreted languages
-	RunCmd     []string // Command to execute the solution
+	Name            string   // Canonical id: "go", "cpp", "python"
+	Image           string   // Sandbox container image
+	SourceFile      string   // Filename to write the source as, e.g. "main.go"
+	CompileCmd      []string // Command to compile; nil/empty for interpreted languages
+	RunCmd          []string // Command to execute the solution
+	CompileMemoryMB int64    // Compiler memory budget; ignored for interpreted languages
 }
 
 // Compiled reports whether the language requires a separate compile step.

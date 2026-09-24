@@ -21,8 +21,12 @@ import (
 
 const (
 	compileTimeout  = 30 * time.Second
+	dockerGraceTime = 15 * time.Second
+	cleanupTimeout  = 10 * time.Second
+	compileOutputKB = 64
 	defaultOutputKB = 256
 	statsDrainWait  = 500 * time.Millisecond
+	logDrainWait    = 5 * time.Second
 )
 
 // Limits are the per-execution resource limits for a single run step.
@@ -83,15 +87,47 @@ func (e *Executor) Prepare(ctx context.Context, lang models.Language, source []b
 	srcDir := filepath.Join(root, "src")
 	buildDir := filepath.Join(root, "build")
 
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, fmt.Errorf("create workspace root: %w", err)
+	}
+	if err := os.Chmod(root, 0o700); err != nil {
+		os.RemoveAll(root)
+		return nil, fmt.Errorf("secure workspace root: %w", err)
+	}
 	for _, d := range []string{srcDir, buildDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+		if err := os.Mkdir(d, 0o750); err != nil {
 			os.RemoveAll(root)
 			return nil, fmt.Errorf("create workspace: %w", err)
 		}
+		if err := os.Chmod(d, 0o750); err != nil {
+			os.RemoveAll(root)
+			return nil, fmt.Errorf("secure workspace directory: %w", err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(srcDir, lang.SourceFile), source, 0o644); err != nil {
+
+	uid, gid := sandboxIdentity()
+	if os.Geteuid() == 0 {
+		for _, d := range []string{srcDir, buildDir} {
+			if err := os.Chown(d, uid, gid); err != nil {
+				os.RemoveAll(root)
+				return nil, fmt.Errorf("set workspace ownership: %w", err)
+			}
+		}
+	}
+	sourcePath := filepath.Join(srcDir, lang.SourceFile)
+	if err := os.WriteFile(sourcePath, source, 0o640); err != nil {
 		os.RemoveAll(root)
 		return nil, fmt.Errorf("write source: %w", err)
+	}
+	if err := os.Chmod(sourcePath, 0o640); err != nil {
+		os.RemoveAll(root)
+		return nil, fmt.Errorf("secure source permissions: %w", err)
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Chown(sourcePath, uid, gid); err != nil {
+			os.RemoveAll(root)
+			return nil, fmt.Errorf("set source ownership: %w", err)
+		}
 	}
 
 	return &dockerJob{
@@ -100,14 +136,26 @@ func (e *Executor) Prepare(ctx context.Context, lang models.Language, source []b
 		root:     root,
 		srcDir:   srcDir,
 		buildDir: buildDir,
+		user:     fmt.Sprintf("%d:%d", uid, gid),
 	}, nil
+}
+
+// sandboxIdentity uses the worker's numeric identity when it is already
+// unprivileged. If the worker runs as root (common when it owns a Docker socket),
+// user code runs as nobody instead. This assumes a rootful local Docker daemon
+// without user-namespace remapping; deployment startup validation must reject or
+// translate IDs for rootless/userns-remapped daemons before production use.
+func sandboxIdentity() (uid, gid int) {
+	uid, gid = os.Geteuid(), os.Getegid()
+	if uid == 0 {
+		return 65534, 65534
+	}
+	return uid, gid
 }
 
 // Execute is the raw-run convenience path for /submit: compile, then run once
 // against the provided stdin, with no expected-output comparison.
-func (e *Executor) Execute(req models.SubmissionRequest) models.SubmissionResponse {
-	ctx := context.Background()
-
+func (e *Executor) Execute(ctx context.Context, req models.SubmissionRequest) (response models.SubmissionResponse) {
 	lang, ok := languages.Lookup(req.Language)
 	if !ok {
 		if req.Language == "" {
@@ -130,7 +178,11 @@ func (e *Executor) Execute(req models.SubmissionRequest) models.SubmissionRespon
 	if err != nil {
 		return models.SubmissionResponse{Status: models.StatusSystemError, Stderr: err.Error()}
 	}
-	defer job.Close()
+	defer func() {
+		if err := job.Close(); err != nil {
+			response = models.SubmissionResponse{Status: models.StatusSystemError, Stderr: "cleanup workspace: " + err.Error()}
+		}
+	}()
 
 	if c := job.Compile(ctx); c.SysErr != nil {
 		return models.SubmissionResponse{Status: models.StatusSystemError, Stderr: c.SysErr.Error()}
@@ -181,6 +233,7 @@ type dockerJob struct {
 	root     string
 	srcDir   string
 	buildDir string
+	user     string
 }
 
 func (j *dockerJob) Close() error {
@@ -189,27 +242,40 @@ func (j *dockerJob) Close() error {
 
 // Compile runs the language's compile command in a container that may write to
 // /build. Interpreted languages (no CompileCmd) succeed immediately.
-func (j *dockerJob) Compile(ctx context.Context) CompileResult {
+func (j *dockerJob) Compile(ctx context.Context) (result CompileResult) {
 	if !j.lang.Compiled() {
 		return CompileResult{OK: true}
 	}
 	start := time.Now()
+	cctx, cancel := context.WithTimeout(ctx, compileTimeout)
+	defer cancel()
 
-	cfg := buildContainerConfig(j.lang, j.lang.CompileCmd, false)
-	hc := buildHostConfig(j.srcDir, j.buildDir, true, 0)
+	cfg := buildContainerConfig(j.lang, j.lang.CompileCmd, false, j.user)
+	hc := buildHostConfig(j.srcDir, j.buildDir, true, j.lang.CompileMemoryMB)
 
-	id, err := j.create(ctx, cfg, hc)
+	id, err := j.create(cctx, cfg, hc)
 	if err != nil {
 		return CompileResult{SysErr: err}
 	}
-	defer j.remove(ctx, id)
+	removed := false
+	defer func() {
+		if removed {
+			return
+		}
+		if err := j.remove(id); err != nil {
+			result.OK = false
+			result.SysErr = mergeErrors(result.SysErr, fmt.Errorf("cleanup compile container: %w", err))
+		}
+	}()
 
-	if _, err := j.client.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
+	if _, err := j.client.ContainerStart(cctx, id, client.ContainerStartOptions{}); err != nil {
 		return CompileResult{SysErr: fmt.Errorf("start compile: %w", err)}
 	}
+	output, err := j.followOutput(cctx, id, compileOutputKB*1024)
+	if err != nil {
+		return CompileResult{SysErr: err}
+	}
 
-	cctx, cancel := context.WithTimeout(ctx, compileTimeout)
-	defer cancel()
 	waitCh := j.client.ContainerWait(cctx, id, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
 
 	select {
@@ -218,13 +284,28 @@ func (j *dockerJob) Compile(ctx context.Context) CompileResult {
 			return CompileResult{OK: false, Stderr: "compilation timed out", Duration: time.Since(start).Seconds()}
 		}
 		return CompileResult{SysErr: fmt.Errorf("wait compile: %w", err)}
+	case <-output.limitExceeded:
+		if err := j.remove(id); err != nil {
+			return CompileResult{SysErr: fmt.Errorf("terminate compile after output limit: %w", err)}
+		}
+		removed = true
+		_, stderr, _, _ := output.wait()
+		stderr = append(stderr, []byte("\n...[compiler output limit exceeded]")...)
+		return CompileResult{
+			OK:       false,
+			Stderr:   string(stderr),
+			Duration: time.Since(start).Seconds(),
+		}
 	case status := <-waitCh.Result:
-		_, stderr, _, lerr := j.readLogs(ctx, id, 0)
+		_, stderr, exceeded, lerr := output.wait()
 		if lerr != nil {
 			return CompileResult{SysErr: lerr}
 		}
+		if exceeded {
+			stderr = append(stderr, []byte("\n...[compiler diagnostics truncated]")...)
+		}
 		return CompileResult{
-			OK:       status.StatusCode == 0,
+			OK:       status.StatusCode == 0 && !exceeded,
 			Stderr:   string(stderr),
 			Duration: time.Since(start).Seconds(),
 		}
@@ -235,50 +316,106 @@ func (j *dockerJob) Compile(ctx context.Context) CompileResult {
 
 // Run executes the compiled/interpreted solution once, feeding input on stdin
 // and enforcing the given limits.
-func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) RunResult {
+func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result RunResult) {
 	start := time.Now()
+	opctx, cancel := context.WithTimeout(ctx, time.Duration(lim.TimeLimitSec)*time.Second+dockerGraceTime)
+	defer cancel()
 
 	outputCap := int(lim.OutputKB) * 1024
 	if outputCap <= 0 {
 		outputCap = defaultOutputKB * 1024
 	}
 
-	cfg := buildContainerConfig(j.lang, j.lang.RunCmd, true)
+	cfg := buildContainerConfig(j.lang, j.lang.RunCmd, true, j.user)
 	hc := buildHostConfig(j.srcDir, j.buildDir, false, lim.MemoryMB)
 
-	id, err := j.create(ctx, cfg, hc)
+	id, err := j.create(opctx, cfg, hc)
 	if err != nil {
 		return RunResult{SysErr: err}
 	}
-	defer j.remove(ctx, id)
+	removed := false
+	defer func() {
+		if removed {
+			return
+		}
+		if err := j.remove(id); err != nil {
+			result.SysErr = mergeErrors(result.SysErr, fmt.Errorf("cleanup run container: %w", err))
+		}
+	}()
 
-	if err := j.attachStdin(ctx, id, input); err != nil {
+	if err := j.attachStdin(opctx, id, input); err != nil {
 		return RunResult{SysErr: err}
 	}
 
-	if _, err := j.client.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
+	if _, err := j.client.ContainerStart(opctx, id, client.ContainerStartOptions{}); err != nil {
 		return RunResult{SysErr: fmt.Errorf("start run: %w", err)}
+	}
+	execCtx, stopExecution := context.WithTimeout(opctx, time.Duration(lim.TimeLimitSec)*time.Second)
+	defer stopExecution()
+
+	output, err := j.followOutput(execCtx, id, outputCap)
+	if err != nil {
+		if execCtx.Err() != nil {
+			if removeErr := j.remove(id); removeErr != nil {
+				return RunResult{SysErr: fmt.Errorf("execution deadline and cleanup failed: %v: %w", execCtx.Err(), removeErr)}
+			}
+			removed = true
+			return RunResult{TimedOut: true, Duration: float64(lim.TimeLimitSec)}
+		}
+		return RunResult{SysErr: err}
 	}
 
 	// Sample peak memory for the container's lifetime.
-	statsResp, err := j.client.ContainerStats(ctx, id, client.ContainerStatsOptions{Stream: true})
+	statsResp, err := j.client.ContainerStats(execCtx, id, client.ContainerStatsOptions{Stream: true})
 	if err != nil {
+		if execCtx.Err() != nil {
+			if removeErr := j.remove(id); removeErr != nil {
+				return RunResult{SysErr: fmt.Errorf("execution deadline and cleanup failed: %v: %w", execCtx.Err(), removeErr)}
+			}
+			removed = true
+			return RunResult{TimedOut: true, Duration: float64(lim.TimeLimitSec)}
+		}
 		return RunResult{SysErr: fmt.Errorf("stats: %w", err)}
 	}
 	defer statsResp.Body.Close()
 	peakCh := make(chan uint64, 1)
 	go func() { peakCh <- peakMemoryFromStats(statsResp.Body) }()
 
-	waitCh := j.client.ContainerWait(ctx, id, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
+	waitCh := j.client.ContainerWait(execCtx, id, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
 
 	var exitCode int
 	select {
 	case err := <-waitCh.Error:
+		if execCtx.Err() != nil {
+			if removeErr := j.remove(id); removeErr != nil {
+				return RunResult{SysErr: fmt.Errorf("execution deadline and cleanup failed: %v: %w", execCtx.Err(), removeErr)}
+			}
+			removed = true
+			return RunResult{TimedOut: true, Duration: float64(lim.TimeLimitSec), PeakMemoryKB: bytesToKB(readPeak(peakCh))}
+		}
 		return RunResult{SysErr: fmt.Errorf("wait run: %w", err)}
 	case status := <-waitCh.Result:
 		exitCode = int(status.StatusCode)
-	case <-time.After(time.Duration(lim.TimeLimitSec) * time.Second):
-		j.remove(ctx, id) // force-kill; also ends the stats stream
+	case <-output.limitExceeded:
+		// Stop output floods immediately instead of allowing Docker's log store to
+		// grow until the time limit expires.
+		if err := j.remove(id); err != nil {
+			return RunResult{SysErr: fmt.Errorf("terminate run after output limit: %w", err)}
+		}
+		removed = true
+		stdout, stderr, _, _ := output.wait()
+		return RunResult{
+			Stdout:         stdout,
+			Stderr:         stderr,
+			Duration:       time.Since(start).Seconds(),
+			PeakMemoryKB:   bytesToKB(readPeak(peakCh)),
+			OutputExceeded: true,
+		}
+	case <-execCtx.Done():
+		if err := j.remove(id); err != nil {
+			return RunResult{SysErr: fmt.Errorf("terminate timed-out run: %w", err)}
+		}
+		removed = true
 		return RunResult{
 			TimedOut:     true,
 			Duration:     float64(lim.TimeLimitSec),
@@ -289,14 +426,14 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) RunResult
 	duration := time.Since(start).Seconds()
 	peak := bytesToKB(readPeak(peakCh))
 
-	stdout, stderr, exceeded, lerr := j.readLogs(ctx, id, outputCap)
+	stdout, stderr, exceeded, lerr := output.wait()
 	if lerr != nil {
 		return RunResult{SysErr: lerr, Duration: duration, PeakMemoryKB: peak}
 	}
 
-	oom := false
-	if insp, err := j.client.ContainerInspect(ctx, id, client.ContainerInspectOptions{Size: false}); err == nil {
-		oom = insp.Container.State.OOMKilled
+	insp, err := j.client.ContainerInspect(opctx, id, client.ContainerInspectOptions{Size: false})
+	if err != nil {
+		return RunResult{SysErr: fmt.Errorf("inspect run: %w", err), Duration: duration, PeakMemoryKB: peak}
 	}
 
 	return RunResult{
@@ -305,9 +442,16 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) RunResult
 		ExitCode:       exitCode,
 		Duration:       duration,
 		PeakMemoryKB:   peak,
-		OOMKilled:      oom,
+		OOMKilled:      insp.Container.State.OOMKilled,
 		OutputExceeded: exceeded,
 	}
+}
+
+func mergeErrors(existing, cleanup error) error {
+	if existing == nil {
+		return cleanup
+	}
+	return fmt.Errorf("%v; %w", existing, cleanup)
 }
 
 func (j *dockerJob) create(ctx context.Context, cfg *container.Config, hc *container.HostConfig) (string, error) {
@@ -318,43 +462,111 @@ func (j *dockerJob) create(ctx context.Context, cfg *container.Config, hc *conta
 	return resp.ID, nil
 }
 
-func (j *dockerJob) remove(ctx context.Context, id string) {
-	// Best-effort; ignore errors (e.g. already removed).
-	_, _ = j.client.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true})
+func (j *dockerJob) remove(id string) error {
+	// Cleanup must outlive a canceled HTTP/task context. Bound it independently
+	// so Docker failures cannot block the worker forever.
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancel()
+	_, err := j.client.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true})
+	return err
 }
 
 func (j *dockerJob) attachStdin(ctx context.Context, id string, input []byte) error {
 	hijacked, err := j.client.ContainerAttach(ctx, id, client.ContainerAttachOptions{
 		Stream: true,
 		Stdin:  true,
-		Stdout: true,
-		Stderr: true,
 	})
 	if err != nil {
 		return fmt.Errorf("attach stdin: %w", err)
 	}
 	go func() {
+		defer hijacked.Close()
 		io.Copy(hijacked.Conn, bytes.NewReader(input))
 		hijacked.CloseWrite()
 	}()
 	return nil
 }
 
-// readLogs demultiplexes the container's stdout/stderr. If cap > 0, stdout is
-// capped at cap bytes and exceeded reports whether the program produced more.
-func (j *dockerJob) readLogs(ctx context.Context, id string, cap int) (stdout, stderr []byte, exceeded bool, err error) {
-	out, err := j.client.ContainerLogs(ctx, id, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("logs: %w", err)
-	}
-	defer out.Close()
+// outputCapture follows stdout/stderr while a container is running. The first
+// stream to cross its byte cap notifies Run, which then force-removes the
+// container. Keeping capture live is what makes OLE an enforcement mechanism,
+// not merely a post-run classification.
+type outputCapture struct {
+	stdout        *cappedWriter
+	stderr        *cappedWriter
+	budget        *outputBudget
+	limitExceeded <-chan struct{}
+	done          <-chan error
+}
 
-	outW := &cappedWriter{limit: cap}
-	var errBuf bytes.Buffer
-	if _, err := stdcopy.StdCopy(outW, &errBuf, out); err != nil {
-		return nil, nil, false, fmt.Errorf("stdcopy: %w", err)
+func (j *dockerJob) followOutput(ctx context.Context, id string, cap int) (*outputCapture, error) {
+	out, err := j.client.ContainerLogs(ctx, id, client.ContainerLogsOptions{
+		ShowStdout: true,
+		ShowStderr: true,
+		Follow:     true,
+		Tail:       "all",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("follow logs: %w", err)
 	}
-	return outW.buf.Bytes(), errBuf.Bytes(), outW.exceeded, nil
+
+	exceeded := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	budget := &outputBudget{remaining: cap, notify: exceeded}
+	stdout := &cappedWriter{budget: budget}
+	stderr := &cappedWriter{budget: budget}
+	go func() {
+		defer out.Close()
+		_, err := stdcopy.StdCopy(stdout, stderr, out)
+		done <- err
+	}()
+
+	return &outputCapture{
+		stdout:        stdout,
+		stderr:        stderr,
+		budget:        budget,
+		limitExceeded: exceeded,
+		done:          done,
+	}, nil
+}
+
+func (c *outputCapture) wait() (stdout, stderr []byte, exceeded bool, err error) {
+	select {
+	case err := <-c.done:
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("stream logs: %w", err)
+		}
+		return c.stdout.buf.Bytes(), c.stderr.buf.Bytes(), c.budget.exceeded, nil
+	case <-time.After(logDrainWait):
+		return nil, nil, false, fmt.Errorf("log stream did not close after container stopped")
+	}
+}
+
+// outputBudget is shared by stdout and stderr so OutputKB is a true combined
+// limit rather than allowing each stream to consume the full allowance.
+type outputBudget struct {
+	remaining int
+	exceeded  bool
+	notify    chan<- struct{}
+}
+
+func (b *outputBudget) reserve(n int) int {
+	if b.remaining >= n {
+		b.remaining -= n
+		return n
+	}
+	allowed := b.remaining
+	b.remaining = 0
+	if !b.exceeded {
+		b.exceeded = true
+		if b.notify != nil {
+			select {
+			case b.notify <- struct{}{}:
+			default:
+			}
+		}
+	}
+	return allowed
 }
 
 // cappedWriter buffers up to limit bytes (0 = unlimited) and records whether the
@@ -364,20 +576,45 @@ type cappedWriter struct {
 	buf      bytes.Buffer
 	limit    int
 	exceeded bool
+	notify   chan<- struct{}
+	budget   *outputBudget
 }
 
 func (w *cappedWriter) Write(p []byte) (int, error) {
+	if w.budget != nil {
+		allowed := w.budget.reserve(len(p))
+		if allowed < len(p) {
+			w.exceeded = true
+		}
+		if allowed > 0 {
+			w.buf.Write(p[:allowed])
+		}
+		return len(p), nil
+	}
 	if w.limit > 0 {
 		remaining := w.limit - w.buf.Len()
 		if remaining <= 0 {
-			w.exceeded = true
+			w.markExceeded()
 			return len(p), nil
 		}
 		if len(p) > remaining {
-			w.exceeded = true
+			w.markExceeded()
 			w.buf.Write(p[:remaining])
 			return len(p), nil
 		}
 	}
 	return w.buf.Write(p)
+}
+
+func (w *cappedWriter) markExceeded() {
+	if w.exceeded {
+		return
+	}
+	w.exceeded = true
+	if w.notify != nil {
+		select {
+		case w.notify <- struct{}{}:
+		default:
+		}
+	}
 }
