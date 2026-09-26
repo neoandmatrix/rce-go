@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"testing"
+	"time"
 
 	"rce/internal/models"
 	"rce/internal/sandbox"
@@ -211,5 +212,64 @@ func TestJudge_ExactCheckerRejectsWhitespaceDiff(t *testing.T) {
 	res := e.Judge(context.Background(), r)
 	if res.Status != models.StatusWrongAnswer {
 		t.Fatalf("status = %q, want WA under exact checker", res.Status)
+	}
+}
+
+type failingTests struct{}
+
+func (failingTests) Len() int { return 1 }
+func (failingTests) Load(context.Context, int) ([]byte, []byte, error) {
+	return nil, nil, errors.New("blob store unavailable")
+}
+
+func TestEvaluate_InfrastructureFailuresAreErrors(t *testing.T) {
+	spec := Spec{Source: []byte("x"), TimeLimit: time.Second, MemoryMB: 64}
+
+	job := &fakeJob{compile: sandbox.CompileResult{OK: true}}
+	if _, err := New(&fakeRunner{job: job}).Evaluate(context.Background(), spec, failingTests{}); !errors.Is(err, ErrInfrastructure) {
+		t.Fatalf("test load failure: err = %v, want ErrInfrastructure", err)
+	}
+	if !job.closed {
+		t.Fatal("workspace must be closed on failure")
+	}
+
+	job = &fakeJob{compile: sandbox.CompileResult{OK: true}, runs: []sandbox.RunResult{{SysErr: errors.New("docker gone")}}}
+	tests := InlineTests{{Input: []byte("1"), Expected: []byte("1")}}
+	if _, err := New(&fakeRunner{job: job}).Evaluate(context.Background(), spec, tests); !errors.Is(err, ErrInfrastructure) {
+		t.Fatalf("sandbox failure: err = %v, want ErrInfrastructure", err)
+	}
+}
+
+type limitRecordingJob struct {
+	lim sandbox.Limits
+}
+
+func (j *limitRecordingJob) Compile(context.Context) sandbox.CompileResult {
+	return sandbox.CompileResult{OK: true}
+}
+
+func (j *limitRecordingJob) Run(_ context.Context, _ []byte, lim sandbox.Limits) sandbox.RunResult {
+	j.lim = lim
+	return sandbox.RunResult{Stdout: []byte("ok")}
+}
+
+func (j *limitRecordingJob) Close() error { return nil }
+
+type jobRunner struct{ job sandbox.Job }
+
+func (r jobRunner) Prepare(context.Context, models.Language, []byte) (sandbox.Job, error) {
+	return r.job, nil
+}
+
+func TestEvaluate_PassesSubSecondLimitsToSandbox(t *testing.T) {
+	job := &limitRecordingJob{}
+	spec := Spec{TimeLimit: 1500 * time.Millisecond, MemoryMB: 128, OutputKB: 32}
+	res, err := New(jobRunner{job}).Evaluate(context.Background(), spec, InlineTests{{Input: nil, Expected: []byte("ok")}})
+	if err != nil || res.Status != models.StatusAccepted {
+		t.Fatalf("result = %+v, err = %v", res, err)
+	}
+	want := sandbox.Limits{TimeLimit: 1500 * time.Millisecond, MemoryMB: 128, OutputKB: 32}
+	if job.lim != want {
+		t.Fatalf("limits = %+v, want %+v", job.lim, want)
 	}
 }

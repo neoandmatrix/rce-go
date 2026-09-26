@@ -112,6 +112,12 @@ func (s *Service) OpenForJudge(ctx context.Context, id uuid.UUID) (OpenedTestCas
 	if err != nil {
 		return OpenedTestCase{}, err
 	}
+	return s.Open(ctx, metadata)
+}
+
+// Open opens checksum-verified local copies of a test case whose metadata the
+// caller already loaded (e.g. from ListTestCases), avoiding a query per case.
+func (s *Service) Open(ctx context.Context, metadata models.StoredTestCase) (OpenedTestCase, error) {
 	input, err := s.cache.Open(ctx, metadata.InputKey, metadata.InputSHA256, metadata.InputSize)
 	if err != nil {
 		return OpenedTestCase{}, fmt.Errorf("open test input: %w", err)

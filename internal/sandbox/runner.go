@@ -31,9 +31,9 @@ const (
 
 // Limits are the per-execution resource limits for a single run step.
 type Limits struct {
-	TimeLimitSec int
-	MemoryMB     int64
-	OutputKB     int64
+	TimeLimit time.Duration
+	MemoryMB  int64
+	OutputKB  int64
 }
 
 // CompileResult is the outcome of a compile step.
@@ -190,7 +190,7 @@ func (e *Executor) Execute(ctx context.Context, req models.SubmissionRequest) (r
 		return models.SubmissionResponse{Status: models.StatusCompileError, Stderr: c.Stderr, ExecutionTime: c.Duration}
 	}
 
-	r := job.Run(ctx, stdin, Limits{TimeLimitSec: req.TimeLimit, MemoryMB: req.MemoryLimit})
+	r := job.Run(ctx, stdin, Limits{TimeLimit: time.Duration(req.TimeLimit) * time.Second, MemoryMB: req.MemoryLimit})
 	if r.SysErr != nil {
 		return models.SubmissionResponse{Status: models.StatusSystemError, Stderr: r.SysErr.Error()}
 	}
@@ -318,7 +318,7 @@ func (j *dockerJob) Compile(ctx context.Context) (result CompileResult) {
 // and enforcing the given limits.
 func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result RunResult) {
 	start := time.Now()
-	opctx, cancel := context.WithTimeout(ctx, time.Duration(lim.TimeLimitSec)*time.Second+dockerGraceTime)
+	opctx, cancel := context.WithTimeout(ctx, lim.TimeLimit+dockerGraceTime)
 	defer cancel()
 
 	outputCap := int(lim.OutputKB) * 1024
@@ -350,7 +350,7 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result R
 	if _, err := j.client.ContainerStart(opctx, id, client.ContainerStartOptions{}); err != nil {
 		return RunResult{SysErr: fmt.Errorf("start run: %w", err)}
 	}
-	execCtx, stopExecution := context.WithTimeout(opctx, time.Duration(lim.TimeLimitSec)*time.Second)
+	execCtx, stopExecution := context.WithTimeout(opctx, lim.TimeLimit)
 	defer stopExecution()
 
 	output, err := j.followOutput(execCtx, id, outputCap)
@@ -360,7 +360,7 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result R
 				return RunResult{SysErr: fmt.Errorf("execution deadline and cleanup failed: %v: %w", execCtx.Err(), removeErr)}
 			}
 			removed = true
-			return RunResult{TimedOut: true, Duration: float64(lim.TimeLimitSec)}
+			return RunResult{TimedOut: true, Duration: lim.TimeLimit.Seconds()}
 		}
 		return RunResult{SysErr: err}
 	}
@@ -373,7 +373,7 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result R
 				return RunResult{SysErr: fmt.Errorf("execution deadline and cleanup failed: %v: %w", execCtx.Err(), removeErr)}
 			}
 			removed = true
-			return RunResult{TimedOut: true, Duration: float64(lim.TimeLimitSec)}
+			return RunResult{TimedOut: true, Duration: lim.TimeLimit.Seconds()}
 		}
 		return RunResult{SysErr: fmt.Errorf("stats: %w", err)}
 	}
@@ -391,7 +391,7 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result R
 				return RunResult{SysErr: fmt.Errorf("execution deadline and cleanup failed: %v: %w", execCtx.Err(), removeErr)}
 			}
 			removed = true
-			return RunResult{TimedOut: true, Duration: float64(lim.TimeLimitSec), PeakMemoryKB: bytesToKB(readPeak(peakCh))}
+			return RunResult{TimedOut: true, Duration: lim.TimeLimit.Seconds(), PeakMemoryKB: bytesToKB(readPeak(peakCh))}
 		}
 		return RunResult{SysErr: fmt.Errorf("wait run: %w", err)}
 	case status := <-waitCh.Result:
@@ -418,7 +418,7 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result R
 		removed = true
 		return RunResult{
 			TimedOut:     true,
-			Duration:     float64(lim.TimeLimitSec),
+			Duration:     lim.TimeLimit.Seconds(),
 			PeakMemoryKB: bytesToKB(readPeak(peakCh)),
 		}
 	}
