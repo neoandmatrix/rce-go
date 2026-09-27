@@ -13,7 +13,21 @@ import (
 	"rce/internal/models"
 )
 
-var ErrStateConflict = errors.New("submission state conflict")
+var (
+	ErrStateConflict = errors.New("submission state conflict")
+	ErrNotFound      = errors.New("not found")
+	// ErrInvalidReference means an insert referenced a user or problem that
+	// does not exist (foreign-key violation).
+	ErrInvalidReference = errors.New("referenced row does not exist")
+)
+
+// notFound maps pgx.ErrNoRows to ErrNotFound so callers need not import pgx.
+func notFound(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
+	return err
+}
 
 type DBTX interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
@@ -95,7 +109,7 @@ func (r *Repository) GetProblemJudgeConfig(ctx context.Context, id uuid.UUID) (m
 		&problem.ID, &problem.ContestID, &problem.TimeLimitMS, &problem.MemoryLimitMB,
 		&problem.OutputLimitKB, &problem.CheckerType)
 	if err != nil {
-		return models.ProblemJudgeConfig{}, fmt.Errorf("get problem judge config: %w", err)
+		return models.ProblemJudgeConfig{}, fmt.Errorf("get problem judge config: %w", notFound(err))
 	}
 	return problem, nil
 }
@@ -106,6 +120,10 @@ func (r *Repository) CreateSubmission(ctx context.Context, submission models.Sub
 		VALUES ($1,$2,$3,$4,$5,$6)`, submission.ID, submission.UserID,
 		submission.ProblemID, submission.Language, submission.SourceCode, submission.State)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" { // foreign_key_violation
+			return fmt.Errorf("insert submission: %w: %s", ErrInvalidReference, pgErr.ConstraintName)
+		}
 		return fmt.Errorf("insert submission: %w", err)
 	}
 	return nil
@@ -120,16 +138,20 @@ func (r *Repository) GetSubmission(ctx context.Context, id uuid.UUID) (models.Su
 		&s.Verdict, &s.ExecutionTimeMS, &s.MemoryUsedKB, &s.FailedTest, &s.CompilerOutput,
 		&s.CreatedAt, &s.StartedAt, &s.FinishedAt)
 	if err != nil {
-		return models.SubmissionRecord{}, fmt.Errorf("get submission: %w", err)
+		return models.SubmissionRecord{}, fmt.Errorf("get submission: %w", notFound(err))
 	}
 	return s, nil
 }
 
-// ClaimSubmission atomically transitions queued -> processing. It is safe when
-// a queue redelivers the same job: only one worker receives a successful claim.
-func (r *Repository) ClaimSubmission(ctx context.Context, id uuid.UUID, startedAt time.Time) error {
+// ClaimSubmission atomically transitions a submission to processing. It is safe
+// when a queue redelivers the same job: only one worker receives a successful
+// claim. A row already in processing is reclaimable only once its started_at is
+// older than staleBefore, which recovers submissions whose worker crashed
+// mid-judge without letting a live worker's job be stolen.
+func (r *Repository) ClaimSubmission(ctx context.Context, id uuid.UUID, startedAt, staleBefore time.Time) error {
 	tag, err := r.db.Exec(ctx, `UPDATE submissions SET state='processing', started_at=$2
-		WHERE id=$1 AND state='queued'`, id, startedAt)
+		WHERE id=$1 AND (state='queued' OR (state='processing' AND started_at < $3))`,
+		id, startedAt, staleBefore)
 	if err != nil {
 		return fmt.Errorf("claim submission: %w", err)
 	}
@@ -137,6 +159,47 @@ func (r *Repository) ClaimSubmission(ctx context.Context, id uuid.UUID, startedA
 		return ErrStateConflict
 	}
 	return nil
+}
+
+// ReleaseSubmission returns a claimed submission to the queue after a transient
+// failure so the next delivery can claim it immediately.
+func (r *Repository) ReleaseSubmission(ctx context.Context, id uuid.UUID) error {
+	tag, err := r.db.Exec(ctx, `UPDATE submissions SET state='queued', started_at=NULL
+		WHERE id=$1 AND state='processing'`, id)
+	if err != nil {
+		return fmt.Errorf("release submission: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrStateConflict
+	}
+	return nil
+}
+
+// ListStaleSubmissions returns submissions that should already be finished but
+// may have no live queue task: queued before queuedBefore (e.g. the enqueue
+// after the insert failed) or processing since before processingBefore (the
+// worker died). Oldest first, so a backlog drains in submission order.
+func (r *Repository) ListStaleSubmissions(ctx context.Context, queuedBefore, processingBefore time.Time, limit int) ([]uuid.UUID, error) {
+	rows, err := r.db.Query(ctx, `SELECT id FROM submissions
+		WHERE (state='queued' AND created_at < $1)
+		   OR (state='processing' AND started_at < $2)
+		ORDER BY created_at LIMIT $3`, queuedBefore, processingBefore, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query stale submissions: %w", err)
+	}
+	defer rows.Close()
+	ids := make([]uuid.UUID, 0)
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan stale submission: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate stale submissions: %w", err)
+	}
+	return ids, nil
 }
 
 type SubmissionCompletion struct {

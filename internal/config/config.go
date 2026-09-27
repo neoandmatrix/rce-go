@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 )
 
 // Configuration values. Each has a safe default and can be overridden with an
@@ -47,6 +48,10 @@ type Persistence struct {
 	TestCaseCacheDir       string
 	TestCaseCacheMaxBytes  int64
 	TestCaseMaxBlobBytes   int64
+	// TestCaseStore selects the BlobStore: "r2" (default when R2 is
+	// configured) or "fs" for local development without object storage.
+	TestCaseStore  string
+	TestCaseFSRoot string
 }
 
 func LoadPersistence() Persistence {
@@ -66,7 +71,57 @@ func LoadPersistence() Persistence {
 		TestCaseCacheDir:       env("TESTCASE_CACHE_DIR", "./var/testcase-cache"),
 		TestCaseCacheMaxBytes:  int64(envPositiveInt("TESTCASE_CACHE_MAX_MB", 1024)) * 1024 * 1024,
 		TestCaseMaxBlobBytes:   int64(envPositiveInt("TESTCASE_MAX_BLOB_MB", 64)) * 1024 * 1024,
+		TestCaseStore:          env("TESTCASE_STORE", defaultStore(endpoint)),
+		TestCaseFSRoot:         env("TESTCASE_FS_ROOT", "./var/testcase-store"),
 	}
+}
+
+func defaultStore(r2Endpoint string) string {
+	if r2Endpoint != "" {
+		return "r2"
+	}
+	return "fs"
+}
+
+// Queue configures the Redis-backed asynq pipeline shared by API and workers.
+type Queue struct {
+	RedisURL string
+	// WorkerConcurrency is the number of submissions one worker judges at
+	// once. Each one runs a sandbox container at a time.
+	WorkerConcurrency int
+	// TaskTimeout bounds one judging attempt (compile + every test case).
+	TaskTimeout time.Duration
+	MaxRetry    int
+	// StaleAfter is how long a submission may sit queued or processing before
+	// the sweeper re-enqueues it. It exceeds TaskTimeout so a live attempt is
+	// never treated as abandoned.
+	StaleAfter time.Duration
+	// QueuedStaleAfter is how long a submission may wait in queued before the
+	// sweeper re-enqueues it. Short, because it repairs a failed enqueue right
+	// after the insert; re-enqueueing a task that still exists is a no-op.
+	QueuedStaleAfter time.Duration
+	SweepInterval    time.Duration
+}
+
+func LoadQueue() Queue {
+	timeout := envDuration("RCE_JUDGE_TASK_TIMEOUT", 10*time.Minute)
+	return Queue{
+		RedisURL:          env("REDIS_URL", "redis://localhost:6379/0"),
+		WorkerConcurrency: envPositiveInt("RCE_WORKER_CONCURRENCY", MaxConcurrentExecutions),
+		TaskTimeout:       timeout,
+		MaxRetry:          envPositiveInt("RCE_JUDGE_MAX_RETRY", 3),
+		StaleAfter:        timeout + time.Minute,
+		QueuedStaleAfter:  envDuration("RCE_QUEUED_STALE_AFTER", 2*time.Minute),
+		SweepInterval:     envDuration("RCE_SWEEP_INTERVAL", 30*time.Second),
+	}
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	d, err := time.ParseDuration(os.Getenv(key))
+	if err != nil || d <= 0 {
+		return def
+	}
+	return d
 }
 
 func envPositiveInt(key string, def int) int {
