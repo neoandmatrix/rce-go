@@ -170,3 +170,20 @@ func TestMergeErrorsPreservesPrimaryAndCleanup(t *testing.T) {
 		t.Fatalf("mergeErrors = %v, want both errors", got)
 	}
 }
+
+func TestCompileFailureNote(t *testing.T) {
+	cases := map[string]struct {
+		code int64
+		oom  bool
+		want string
+	}{
+		"oom":    {137, true, "memory limit"},
+		"signal": {137, false, "signal 9"},
+		"exit":   {1, false, "status 1"},
+	}
+	for name, tc := range cases {
+		if got := compileFailureNote(tc.code, tc.oom, 512); !strings.Contains(got, tc.want) {
+			t.Fatalf("%s: note %q lacks %q", name, got, tc.want)
+		}
+	}
+}

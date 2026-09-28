@@ -67,7 +67,9 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("docker client: %w", err)
 	}
-	engine := judge.New(sandbox.NewExecutor(cli))
+	executor := sandbox.NewExecutor(cli)
+	engine := judge.New(executor)
+	go reapOrphans(ctx, executor, queueCfg.StaleAfter, log)
 	processor := worker.NewProcessor(repo, tests, engine, queueCfg.StaleAfter, log)
 
 	redis, err := asynq.ParseRedisURI(queueCfg.RedisURL)
@@ -97,6 +99,30 @@ func run(log *slog.Logger) error {
 	log.Info("shutting down")
 	server.Shutdown()
 	return nil
+}
+
+// reapOrphans removes sandbox containers and workspaces left behind by crashed
+// workers, once at startup and then every minute.
+func reapOrphans(ctx context.Context, executor *sandbox.Executor, workspaceAge time.Duration, log *slog.Logger) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		if n, err := executor.ReapContainers(ctx, sandbox.MaxContainerLifetime); err != nil {
+			log.Error("reap sandbox containers", "error", err)
+		} else if n > 0 {
+			log.Warn("removed orphaned sandbox containers", "count", n)
+		}
+		if n, err := sandbox.ReapWorkspaces(workspaceAge); err != nil {
+			log.Error("reap workspaces", "error", err)
+		} else if n > 0 {
+			log.Warn("removed orphaned workspaces", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func openBlobStore(ctx context.Context, cfg config.Persistence) (storage.BlobStore, error) {

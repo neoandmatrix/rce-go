@@ -83,7 +83,7 @@ func NewExecutor(cli *client.Client) *Executor {
 // and returns a Job bound to that workspace.
 func (e *Executor) Prepare(ctx context.Context, lang models.Language, source []byte) (Job, error) {
 	id := uuid.New().String()
-	root := filepath.Join(os.TempDir(), "rce-jobs", id)
+	root := filepath.Join(jobsRoot(), id)
 	srcDir := filepath.Join(root, "src")
 	buildDir := filepath.Join(root, "build")
 
@@ -304,6 +304,13 @@ func (j *dockerJob) Compile(ctx context.Context) (result CompileResult) {
 		if exceeded {
 			stderr = append(stderr, []byte("\n...[compiler diagnostics truncated]")...)
 		}
+		if status.StatusCode != 0 {
+			insp, err := j.client.ContainerInspect(cctx, id, client.ContainerInspectOptions{})
+			if err != nil {
+				return CompileResult{SysErr: fmt.Errorf("inspect compile: %w", err)}
+			}
+			stderr = append(stderr, compileFailureNote(status.StatusCode, insp.Container.State.OOMKilled, j.lang.CompileMemoryMB)...)
+		}
 		return CompileResult{
 			OK:       status.StatusCode == 0 && !exceeded,
 			Stderr:   string(stderr),
@@ -444,6 +451,19 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result R
 		PeakMemoryKB:   peak,
 		OOMKilled:      insp.Container.State.OOMKilled,
 		OutputExceeded: exceeded,
+	}
+}
+
+// compileFailureNote explains a failed compile that the compiler itself may not
+// have described: an OOM kill or a signal leaves no diagnostics at all.
+func compileFailureNote(exitCode int64, oomKilled bool, memoryMB int64) string {
+	switch {
+	case oomKilled:
+		return fmt.Sprintf("\n[compiler exceeded its %d MB memory limit]", memoryMB)
+	case exitCode > 128:
+		return fmt.Sprintf("\n[compiler killed by signal %d]", exitCode-128)
+	default:
+		return fmt.Sprintf("\n[compiler exited with status %d]", exitCode)
 	}
 }
 

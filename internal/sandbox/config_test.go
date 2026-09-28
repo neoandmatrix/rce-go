@@ -62,7 +62,8 @@ func TestBuildHostConfig_SecurityAndMounts(t *testing.T) {
 	if hc.Init == nil || !*hc.Init {
 		t.Fatalf("expected container init enabled for child reaping")
 	}
-	if hc.LogConfig.Type != "local" || hc.LogConfig.Config["max-size"] != "2m" || hc.LogConfig.Config["max-file"] != "1" {
+	if hc.LogConfig.Type != "local" || hc.LogConfig.Config["max-size"] != "2m" || hc.LogConfig.Config["max-file"] != "1" ||
+		hc.LogConfig.Config["compress"] != "false" {
 		t.Fatalf("expected bounded local log driver, got %+v", hc.LogConfig)
 	}
 	if len(hc.CapDrop) != 1 || hc.CapDrop[0] != "ALL" {
@@ -86,8 +87,15 @@ func TestBuildHostConfig_SecurityAndMounts(t *testing.T) {
 	if hc.Resources.NanoCPUs != nanoCPUs {
 		t.Fatalf("expected NanoCPUs=%d, got %d", int64(nanoCPUs), hc.Resources.NanoCPUs)
 	}
-	if hc.Resources.PidsLimit == nil || *hc.Resources.PidsLimit != pidLimit {
-		t.Fatalf("expected PidsLimit=%d", pidLimit)
+	if hc.Resources.PidsLimit == nil || *hc.Resources.PidsLimit != hostPidLimit {
+		t.Fatalf("expected PidsLimit=%d", hostPidLimit)
+	}
+	var nproc bool
+	for _, u := range hc.Resources.Ulimits {
+		nproc = nproc || (u.Name == "nproc" && u.Soft == procLimit && u.Hard == procLimit)
+	}
+	if !nproc {
+		t.Fatalf("expected nproc ulimit %d (fork-bomb defence), got %+v", procLimit, hc.Resources.Ulimits)
 	}
 	assertUlimit(t, hc.Resources.Ulimits, "core", 0, 0)
 	assertUlimit(t, hc.Resources.Ulimits, "fsize", maxFileBytes, maxFileBytes)

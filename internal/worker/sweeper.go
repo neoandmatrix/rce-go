@@ -52,7 +52,7 @@ func (s *Sweeper) Run(ctx context.Context) {
 		if n, err := s.SweepOnce(ctx); err != nil {
 			s.log.Error("sweep stale submissions", "error", err)
 		} else if n > 0 {
-			s.log.Info("re-enqueued stale submissions", "count", n)
+			s.log.Info("ensured stale submissions are enqueued", "count", n)
 		}
 		select {
 		case <-ctx.Done():
@@ -63,7 +63,7 @@ func (s *Sweeper) Run(ctx context.Context) {
 }
 
 // SweepOnce re-enqueues one batch of stale submissions and returns how many
-// enqueue calls succeeded.
+// enqueue calls succeeded, including no-op calls for tasks that still exist.
 func (s *Sweeper) SweepOnce(ctx context.Context) (int, error) {
 	now := s.now()
 	ids, err := s.store.ListStaleSubmissions(ctx, now.Add(-s.queuedStaleAfter), now.Add(-s.staleAfter), sweepBatch)

@@ -13,10 +13,24 @@ import (
 const (
 	srcDirGuest   = "/app"   // read-only mount of the source directory
 	buildDirGuest = "/build" // compile output (writable during compile, ro at run)
-	pidLimit      = 40       // cap processes to defeat fork bombs
-	nanoCPUs      = 1e9      // 1 CPU
-	stackBytes    = 8388608  // 8 MiB stack ulimit
-	maxFileBytes  = 128 << 20
+	// procLimit (RLIMIT_NPROC) is the fork-bomb defence: gVisor enforces it on
+	// guest processes and threads, so fork() fails cleanly with EAGAIN. It
+	// relies on gVisor's per-sandbox accounting; under runc the limit would be
+	// shared by every container running as the same uid. Never run as uid 0,
+	// which is exempt.
+	procLimit = 128
+	// hostPidLimit caps the gVisor sandbox's *host* threads (the pids cgroup
+	// does not count guest processes). It is only a backstop: at 40 it made
+	// multi-threaded workloads such as `go build` crash the sandbox at random
+	// with no diagnostics.
+	hostPidLimit = 1024
+	nanoCPUs     = 1e9     // 1 CPU
+	stackBytes   = 8388608 // 8 MiB stack ulimit
+	maxFileBytes = 128 << 20
+
+	// sandboxLabel marks every container this package creates, so orphans left
+	// by a crashed worker can be found and removed (see reaper.go).
+	sandboxLabel = "rce.sandbox"
 )
 
 // buildContainerConfig returns the container.Config for a compile or run step.
@@ -25,6 +39,7 @@ func buildContainerConfig(lang models.Language, cmd []string, openStdin bool, us
 	return &container.Config{
 		Image:      lang.Image,
 		Cmd:        cmd,
+		Labels:     map[string]string{sandboxLabel: "true"},
 		WorkingDir: srcDirGuest,
 		User:       user,
 		Env: []string{
@@ -70,9 +85,13 @@ func buildHostConfig(srcDir, buildDir string, writableBuild bool, memoryMB int64
 		Init:           &init,
 		LogConfig: container.LogConfig{
 			Type: "local",
+			// The local driver compresses rotated files by default, and Docker
+			// rejects compression when max-file is 1 ("compression cannot be
+			// enabled when max file count is 1"), failing every container start.
 			Config: map[string]string{
 				"max-size": "2m",
 				"max-file": "1",
+				"compress": "false",
 			},
 		},
 		Tmpfs:         tmpfsConfig(),
@@ -82,13 +101,14 @@ func buildHostConfig(srcDir, buildDir string, writableBuild bool, memoryMB int64
 }
 
 func resourceLimits(memoryMB int64) container.Resources {
-	pl := int64(pidLimit)
+	pl := int64(hostPidLimit)
 	res := container.Resources{
 		NanoCPUs:  nanoCPUs,
 		PidsLimit: &pl,
 		Ulimits: []*units.Ulimit{
 			{Name: "stack", Soft: stackBytes, Hard: stackBytes},
 			{Name: "nofile", Soft: 256, Hard: 512},
+			{Name: "nproc", Soft: procLimit, Hard: procLimit},
 			{Name: "core", Soft: 0, Hard: 0},
 			{Name: "fsize", Soft: maxFileBytes, Hard: maxFileBytes},
 		},
