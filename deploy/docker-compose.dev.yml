@@ -1,0 +1,44 @@
+# Local dependencies for running cmd/api and cmd/worker on the host.
+#
+#   docker compose -f deploy/docker-compose.dev.yml up -d
+#
+# Credentials match the defaults in internal/config, so no environment variables
+# are needed. Ports bind to localhost only. The API and worker are not
+# containerised here: the worker bind-mounts host paths into gVisor sandboxes
+# and must run on the Docker host itself.
+name: rce-dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: gojudge
+      POSTGRES_PASSWORD: gojudge
+      POSTGRES_DB: gojudge
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gojudge -d gojudge"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:8-alpine
+    # AOF persistence so queued tasks survive a Redis restart.
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  pgdata:
+  redisdata:
