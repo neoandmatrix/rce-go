@@ -73,6 +73,9 @@ type Runner interface {
 // raw-run (/submit) path, which is a compile + single run with no comparison.
 type Executor struct {
 	client *client.Client
+	// supervisor is the host path of the rce-init binary (InstallSupervisor).
+	// Empty means runs are unsupervised and memory comes from Docker stats.
+	supervisor string
 }
 
 func NewExecutor(cli *client.Client) *Executor {
@@ -131,12 +134,13 @@ func (e *Executor) Prepare(ctx context.Context, lang models.Language, source []b
 	}
 
 	return &dockerJob{
-		client:   e.client,
-		lang:     lang,
-		root:     root,
-		srcDir:   srcDir,
-		buildDir: buildDir,
-		user:     fmt.Sprintf("%d:%d", uid, gid),
+		client:     e.client,
+		lang:       lang,
+		root:       root,
+		srcDir:     srcDir,
+		buildDir:   buildDir,
+		user:       fmt.Sprintf("%d:%d", uid, gid),
+		supervisor: e.supervisor,
 	}, nil
 }
 
@@ -228,12 +232,13 @@ func ResourceVerdict(r RunResult) string {
 
 // dockerJob is a prepared workspace on the host bound to one submission.
 type dockerJob struct {
-	client   *client.Client
-	lang     models.Language
-	root     string
-	srcDir   string
-	buildDir string
-	user     string
+	client     *client.Client
+	lang       models.Language
+	root       string
+	srcDir     string
+	buildDir   string
+	user       string
+	supervisor string
 }
 
 func (j *dockerJob) Close() error {
@@ -333,8 +338,25 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result R
 		outputCap = defaultOutputKB * 1024
 	}
 
-	cfg := buildContainerConfig(j.lang, j.lang.RunCmd, true, j.user)
+	cmd, nonce := j.lang.RunCmd, ""
+	stdin := input
+	budget := outputCap
+	if j.supervisor != "" {
+		n, err := newNonce()
+		if err != nil {
+			return RunResult{SysErr: err}
+		}
+		nonce = n
+		cmd = append([]string{supervisorGuest}, j.lang.RunCmd...)
+		stdin = append([]byte(nonce+"\n"), input...)
+		budget += reportAllowance
+	}
+
+	cfg := buildContainerConfig(j.lang, cmd, true, j.user)
 	hc := buildHostConfig(j.srcDir, j.buildDir, false, lim.MemoryMB)
+	if j.supervisor != "" {
+		hc.Binds = append(hc.Binds, j.supervisor+":"+supervisorGuest+":ro")
+	}
 
 	id, err := j.create(opctx, cfg, hc)
 	if err != nil {
@@ -350,7 +372,7 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result R
 		}
 	}()
 
-	if err := j.attachStdin(opctx, id, input); err != nil {
+	if err := j.attachStdin(opctx, id, stdin); err != nil {
 		return RunResult{SysErr: err}
 	}
 
@@ -360,7 +382,7 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result R
 	execCtx, stopExecution := context.WithTimeout(opctx, lim.TimeLimit)
 	defer stopExecution()
 
-	output, err := j.followOutput(execCtx, id, outputCap)
+	output, err := j.followOutput(execCtx, id, budget)
 	if err != nil {
 		if execCtx.Err() != nil {
 			if removeErr := j.remove(id); removeErr != nil {
@@ -411,6 +433,7 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result R
 		}
 		removed = true
 		stdout, stderr, _, _ := output.wait()
+		stderr, _, _ = extractReport(stderr, nonce)
 		return RunResult{
 			Stdout:         stdout,
 			Stderr:         stderr,
@@ -437,19 +460,33 @@ func (j *dockerJob) Run(ctx context.Context, input []byte, lim Limits) (result R
 	if lerr != nil {
 		return RunResult{SysErr: lerr, Duration: duration, PeakMemoryKB: peak}
 	}
+	if nonce != "" {
+		// The supervisor's exact figures beat the fallbacks: sampled stats
+		// miss programs that exit before Docker's first (~1s) sample, and
+		// host wall time includes container startup.
+		if clean, r, ok := extractReport(stderr, nonce); ok {
+			stderr, peak = clean, r.MaxRSSKB
+			duration = float64(r.CPUMicros) / 1e6
+		}
+	}
 
 	insp, err := j.client.ContainerInspect(opctx, id, client.ContainerInspectOptions{Size: false})
 	if err != nil {
 		return RunResult{SysErr: fmt.Errorf("inspect run: %w", err), Duration: duration, PeakMemoryKB: peak}
 	}
 
+	oom := insp.Container.State.OOMKilled
+	if oom && peak == 0 && lim.MemoryMB > 0 {
+		// Killed before any measurement: it used at least the whole limit.
+		peak = lim.MemoryMB * 1024
+	}
 	return RunResult{
 		Stdout:         stdout,
 		Stderr:         stderr,
 		ExitCode:       exitCode,
 		Duration:       duration,
 		PeakMemoryKB:   peak,
-		OOMKilled:      insp.Container.State.OOMKilled,
+		OOMKilled:      oom,
 		OutputExceeded: exceeded,
 	}
 }

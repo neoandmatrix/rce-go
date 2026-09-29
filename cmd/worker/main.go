@@ -68,6 +68,9 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("docker client: %w", err)
 	}
 	executor := sandbox.NewExecutor(cli)
+	if err := sandbox.Prepare(ctx, executor, config.SandboxCacheDir, log); err != nil {
+		return err
+	}
 	engine := judge.New(executor)
 	go reapOrphans(ctx, executor, queueCfg.StaleAfter, log)
 	processor := worker.NewProcessor(repo, tests, engine, queueCfg.StaleAfter, log)

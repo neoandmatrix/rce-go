@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 )
@@ -19,6 +20,12 @@ var (
 	GoSandboxImage     = env("RCE_GO_IMAGE", env("RCE_SANDBOX_IMAGE", "golang:1.25-alpine"))
 	CppSandboxImage    = env("RCE_CPP_IMAGE", "gcc:15-bookworm")
 	PythonSandboxImage = env("RCE_PYTHON_IMAGE", "python:3.13-alpine")
+
+	// SandboxCacheDir holds artifacts built once per host inside the sandbox:
+	// the rce-init supervisor and warm, read-only language build caches. It
+	// must be readable by the sandbox identity (nobody when the worker runs
+	// as root), so the default lives under the system temp directory.
+	SandboxCacheDir = env("RCE_SANDBOX_CACHE_DIR", filepath.Join(os.TempDir(), "rce-sandbox-cache"))
 
 	// ServerPort is the address the HTTP server listens on.
 	ServerPort = env("RCE_SERVER_PORT", ":8080")

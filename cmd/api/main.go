@@ -65,6 +65,9 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	executor := sandbox.NewExecutor(cli)
+	if err := sandbox.Prepare(ctx, executor, config.SandboxCacheDir, log); err != nil {
+		return err
+	}
 	executionLimiter := api.NewExecutionLimiter(config.MaxConcurrentExecutions)
 	submissionHandler := api.NewSubmissionHandler(executor, executionLimiter)
 	judgeHandler := api.NewJudgeHandler(judge.New(executor), executionLimiter)
