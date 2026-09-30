@@ -20,6 +20,13 @@ var Go = models.Language{
 	CompileCmd:      []string{"go", "build", "-o", "/build/solution", "/app/main.go"},
 	RunCmd:          []string{"/build/solution"},
 	CompileMemoryMB: 512,
+	// Without a warm cache every submission rebuilds the standard library
+	// (~13s on one CPU). A partial cache is not enough: a read-only cache
+	// missing an imported package fails the build, so all of std is cached.
+	// GOTMPDIR moves go's scratch files off the 64 MB /tmp tmpfs, which a
+	// full std build overflows.
+	BuildCacheEnv: "GOCACHE",
+	WarmCacheCmd:  []string{"sh", "-c", "mkdir -p /build/tmp && GOTMPDIR=/build/tmp exec go build std"},
 }
 
 // Cpp compiles C++20 source with common competitive-programming optimizations.

@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"strings"
 
 	units "github.com/docker/go-units"
 	"github.com/moby/moby/api/types/container"
@@ -53,6 +54,18 @@ func buildContainerConfig(lang models.Language, cmd []string, openStdin bool, us
 		OpenStdin:       openStdin,
 		StdinOnce:       openStdin,
 	}
+}
+
+// setEnv sets key=value in cfg.Env, replacing an existing entry for key.
+func setEnv(cfg *container.Config, key, value string) {
+	prefix := key + "="
+	for i, kv := range cfg.Env {
+		if strings.HasPrefix(kv, prefix) {
+			cfg.Env[i] = prefix + value
+			return
+		}
+	}
+	cfg.Env = append(cfg.Env, prefix+value)
 }
 
 // buildHostConfig returns a hardened HostConfig. The source directory is mounted

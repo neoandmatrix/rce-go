@@ -15,6 +15,12 @@ type Language struct {
 	CompileCmd      []string // Command to compile; nil/empty for interpreted languages
 	RunCmd          []string // Command to execute the solution
 	CompileMemoryMB int64    // Compiler memory budget; ignored for interpreted languages
+
+	// Optional warm build cache, built once per worker by running
+	// WarmCacheCmd with BuildCacheEnv pointing at a fresh directory, then
+	// mounted read-only into every compile (e.g. Go's standard library).
+	BuildCacheEnv string   // e.g. "GOCACHE"
+	WarmCacheCmd  []string // e.g. go build std
 }
 
 // Compiled reports whether the language requires a separate compile step.

@@ -13,11 +13,12 @@ import (
 )
 
 // MaxContainerLifetime is an upper bound on how long any legitimate sandbox
-// container exists: a compile is cut off after compileTimeout and a run after
-// its time limit (at most 10s) plus dockerGraceTime. A labelled container older
-// than this was orphaned by a worker that died before removing it. Because the
-// bound holds for every worker, any worker on the host may reap any orphan.
-const MaxContainerLifetime = 2 * time.Minute
+// container exists: a compile is cut off after compileTimeout, a run after its
+// time limit (at most 10s) plus dockerGraceTime, and a build-cache warm-up
+// after warmCacheTimeout. A labelled container older than this was orphaned by
+// a worker that died before removing it. Because the bound holds for every
+// worker, any worker on the host may reap any orphan.
+const MaxContainerLifetime = warmCacheTimeout + time.Minute
 
 // ReapContainers force-removes sandbox containers older than olderThan. Without
 // this, a worker crash leaves user code running indefinitely: the time limit is

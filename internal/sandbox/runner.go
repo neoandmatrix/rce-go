@@ -76,6 +76,8 @@ type Executor struct {
 	// supervisor is the host path of the rce-init binary (InstallSupervisor).
 	// Empty means runs are unsupervised and memory comes from Docker stats.
 	supervisor string
+	// buildCaches maps a language name to its warm build cache directory.
+	buildCaches map[string]string
 }
 
 func NewExecutor(cli *client.Client) *Executor {
@@ -141,6 +143,7 @@ func (e *Executor) Prepare(ctx context.Context, lang models.Language, source []b
 		buildDir:   buildDir,
 		user:       fmt.Sprintf("%d:%d", uid, gid),
 		supervisor: e.supervisor,
+		buildCache: e.buildCaches[lang.Name],
 	}, nil
 }
 
@@ -239,6 +242,9 @@ type dockerJob struct {
 	buildDir   string
 	user       string
 	supervisor string
+	// buildCache is the host path of this language's warm, read-only build
+	// cache (InstallBuildCache), or "" to compile cold.
+	buildCache string
 }
 
 func (j *dockerJob) Close() error {
@@ -247,16 +253,39 @@ func (j *dockerJob) Close() error {
 
 // Compile runs the language's compile command in a container that may write to
 // /build. Interpreted languages (no CompileCmd) succeed immediately.
-func (j *dockerJob) Compile(ctx context.Context) (result CompileResult) {
+func (j *dockerJob) Compile(ctx context.Context) CompileResult {
 	if !j.lang.Compiled() {
 		return CompileResult{OK: true}
 	}
+	var cache *cacheMount
+	if j.buildCache != "" {
+		cache = &cacheMount{env: j.lang.BuildCacheEnv, host: j.buildCache, guest: buildCacheGuest}
+	}
+	return j.compile(ctx, j.lang.CompileCmd, compileTimeout, cache)
+}
+
+// cacheMount exposes a build cache to a compile container through env. With a
+// host directory it is bind-mounted read-only (shared, trusted cache); without
+// one, guest is a path inside the writable /build (when building the cache).
+type cacheMount struct {
+	env   string
+	host  string
+	guest string
+}
+
+func (j *dockerJob) compile(ctx context.Context, cmd []string, timeout time.Duration, cache *cacheMount) (result CompileResult) {
 	start := time.Now()
-	cctx, cancel := context.WithTimeout(ctx, compileTimeout)
+	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cfg := buildContainerConfig(j.lang, j.lang.CompileCmd, false, j.user)
+	cfg := buildContainerConfig(j.lang, cmd, false, j.user)
 	hc := buildHostConfig(j.srcDir, j.buildDir, true, j.lang.CompileMemoryMB)
+	if cache != nil && cache.env != "" {
+		setEnv(cfg, cache.env, cache.guest)
+		if cache.host != "" {
+			hc.Binds = append(hc.Binds, cache.host+":"+cache.guest+":ro")
+		}
+	}
 
 	id, err := j.create(cctx, cfg, hc)
 	if err != nil {
